@@ -378,7 +378,7 @@ export class OddsService {
         },
         $inc: { attempts: 1 },
       },
-      { MONGOOSE_AUTO_INDEX=true },
+      { returnDocument: 'after' },
     ).lean().exec();
     if (claimed) return { status: 'CLAIMED', selectionCount: 0 };
 
