@@ -31,6 +31,7 @@ export class CuratedPredictionSelection {
   @Prop({ required: true, trim: true }) selectionName!: string;
   @Prop({ required: true, min: 0.001, max: 0.999999 }) probability!: number;
   @Prop({ required: true, min: 0, max: 98 }) confidence!: number;
+  @Prop({ type: Number, min: 0, max: 98 }) evidenceConfidence?: number;
   /** Source type is retained; estimated prices are never presented as bookmaker offers. */
   @Prop({ type: String, enum: ['PROVIDER', 'ESTIMATED'] }) priceType?:
     | 'PROVIDER'
@@ -134,6 +135,7 @@ export class CuratedPrediction {
   /** Legacy primary-selection odds; omitted when no valid stored price exists. */
   @Prop({ type: Number, min: 1.02, max: 1e15 }) combinedOdds?: number;
   @Prop({ required: true, min: 0, max: 98 }) confidence!: number;
+  @Prop({ type: Number, min: 0, max: 98 }) evidenceConfidence?: number;
   @Prop({ required: true, type: String, default: 'SINGLE_SELECTION' })
   combinedProbabilityMethod!: string;
   @Prop({
@@ -160,3 +162,5 @@ CuratedPredictionSchema.index(
   { retentionExpiresAt: 1 },
   { expireAfterSeconds: 0, name: 'ttl_curated_prediction_retention' },
 );
+
+

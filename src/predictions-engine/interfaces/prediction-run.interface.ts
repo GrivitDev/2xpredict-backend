@@ -19,3 +19,5 @@ export interface PredictionRunSummary {
   expectedAwayGoals?: number;
   errorMessage?: string;
 }
+
+

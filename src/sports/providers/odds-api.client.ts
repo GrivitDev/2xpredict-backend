@@ -226,11 +226,12 @@ export class OddsApiClient {
 
   private isTransient(error: unknown): boolean {
     if (!axios.isAxiosError(error)) return false;
-    const status = error.response?.status;
+    const axiosError = error as AxiosError;
+    const status = axiosError.response?.status;
     if (status === 408 || status === 425 || status === 429) return true;
     if (status !== undefined && status >= 500) return true;
     return ['ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN'].includes(
-      error.code ?? '',
+      axiosError.code ?? '',
     );
   }
 
@@ -275,4 +276,6 @@ export class OddsApiClient {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 }
+
+
 

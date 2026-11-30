@@ -100,7 +100,12 @@ describe('OddsService calculation history', () => {
     }));
     service.oddsModel = { updateMany, deleteMany };
 
-    const result = await service.refreshFixture('fixture-1');
+    const result = await service.calculateFixturePrices(
+      'fixture-1',
+      'test-checkpoint-id',
+      new Date(Date.now() - 80 * 60 * 60_000),
+      new Date(Date.now() + 24 * 60 * 60_000),
+    );
 
     expect(result).toBe(0);
     expect(updateMany).toHaveBeenCalledWith(
@@ -146,3 +151,5 @@ describe('OddsService calculation history', () => {
     expect(calls).toEqual(['archive', 'delete']);
   });
 });
+
+

@@ -37,3 +37,4 @@ export interface PredictionReadFilters {
   minimumConfidence?: number;
   status?: string;
 }
+

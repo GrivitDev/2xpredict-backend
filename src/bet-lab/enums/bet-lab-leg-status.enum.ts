@@ -8,3 +8,4 @@ export enum BetLabLegStatus {
   HALF_LOST = 'HALF_LOST',
   PARTIALLY_WON = 'PARTIALLY_WON',
 }
+

@@ -10,3 +10,4 @@ export class BetLabAdminEventsQueryDto {
   @Max(200)
   limit = BET_LAB_CONFIG.monitor.recentEventsLimit;
 }
+

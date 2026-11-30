@@ -62,6 +62,7 @@ export interface SportsTeamFormRecord {
     goalsAgainst: number;
     homeAway: 'HOME' | 'AWAY';
   }>;
+  metrics?: Record<string, unknown>;
   computedAt: Date;
   sourceRevision: number;
 }
@@ -92,10 +93,16 @@ export interface SportsHeadToHeadRecord {
     awayTeamId: string;
     homeScore: number;
     awayScore: number;
+    teamAScore?: number;
+    teamBScore?: number;
+    teamAResult?: 'W' | 'D' | 'L';
+    competitionId?: string;
+    teamStatistics?: Array<Record<string, unknown>>;
     recencyRank?: number;
     recencyWeight?: number;
   }>;
   metrics?: Record<string, unknown>;
+  sourceHash?: string;
   computedAt: Date;
   sourceRevision: number;
 }
@@ -172,6 +179,11 @@ export interface SportsTeamStatisticsAggregateRecord {
   seasonId: string;
   fixturesWithStatistics: number;
   statistics: SportsNumericStatisticAggregateRecord[];
+  /** The same statistic aggregates separated by venue side. */
+  homeStatistics?: SportsNumericStatisticAggregateRecord[];
+  awayStatistics?: SportsNumericStatisticAggregateRecord[];
+  fixturesPlayed?: number;
+  coverageByStatistic?: Record<string, { sampleSize: number; fixturesPlayed: number; percentage: number | null }>;
   computedAt: Date;
   sourceRevision: number;
   scope?: 'SEASON' | 'HOME' | 'AWAY' | 'LAST5' | 'LAST10';
@@ -196,6 +208,9 @@ export interface SportsTeamScoringRecord {
   sourceRevision: number;
   metrics?: Record<string, unknown>;
 }
+
+
+
 
 
 

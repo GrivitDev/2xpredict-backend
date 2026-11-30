@@ -35,6 +35,23 @@ export class PredictionRun {
   @Prop({ type: Number, min: 0, default: 0 })
   fixtureSourceRevision!: number;
 
+  @Prop({ type: String, trim: true })
+  sourceRevisionFingerprint?: string;
+
+  /** The run must begin no earlier than kickoff minus 72 hours. */
+  @Prop({ type: Date, index: true })
+  predictionCheckpointAt?: Date;
+
+  /** Immutable Grivit T-80 ledger reference consumed by the run. */
+  @Prop({ type: String, trim: true })
+  oddsCheckpointId?: string;
+
+  @Prop({ type: Date })
+  oddsCheckpointAt?: Date;
+
+  @Prop({ type: Date })
+  generatedAt?: Date;
+
   @Prop({ required: true, type: Date, index: true })
   startedAt!: Date;
 
@@ -109,3 +126,5 @@ PredictionRunSchema.index(
   { retentionExpiresAt: 1 },
   { expireAfterSeconds: 0, name: 'ttl_prediction_run_retention' },
 );
+
+

@@ -286,3 +286,4 @@ function doubleChanceOutcomes(code: string): Set<string> | null {
   if (code === 'HOME_OR_AWAY') return new Set(['HOME_WIN', 'AWAY_WIN']);
   return null;
 }
+

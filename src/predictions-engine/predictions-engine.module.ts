@@ -50,6 +50,7 @@ import {
 
 import { PredictionConfidenceService } from './services/prediction-confidence.service';
 import { PredictionDataService } from './services/prediction-data.service';
+import { PredictionFeatureBuilderService } from './services/prediction-feature-builder.service';
 import { ExpectedGoalsService } from './services/expected-goals.service';
 import { MarketOddsService } from './services/market-odds.service';
 import { MarketStatForecastService } from './services/market-stat-forecast.service';
@@ -103,6 +104,7 @@ import { SettlementModule } from '../settlement/settlement.module';
     adminRealtimeRegistrationProvider('predictions-engine', 'Prediction Engine: queue, workers, prediction runs, calibration and engine events.'),
     PredictionConfidenceService,
     PredictionDataService,
+    PredictionFeatureBuilderService,
     ExpectedGoalsService,
     MarketOddsService,
     MarketStatForecastService,
@@ -144,6 +146,8 @@ import { SettlementModule } from '../settlement/settlement.module';
   ],
 })
 export class PredictionsEngineModule {}
+
+
 
 
 

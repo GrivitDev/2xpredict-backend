@@ -395,3 +395,5 @@ describe('YoutubeService endpoint-specific quota exhaustion', () => {
     expect(service.providerRateLimitService.markDailyQuotaExhausted).not.toHaveBeenCalled();
   });
 });
+
+

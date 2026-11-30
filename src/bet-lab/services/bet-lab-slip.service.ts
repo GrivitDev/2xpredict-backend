@@ -11,3 +11,4 @@ export class BetLabSlipService {
     return this.ticketService.placeSlip(userId, dto);
   }
 }
+

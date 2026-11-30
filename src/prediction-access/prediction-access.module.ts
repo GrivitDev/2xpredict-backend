@@ -39,3 +39,4 @@ import { PredictionAccessService } from './prediction-access.service';
   exports: [PredictionAccessService, OptionalJwtAuthGuard],
 })
 export class PredictionAccessModule {}
+

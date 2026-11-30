@@ -44,3 +44,5 @@ describe('PredictionMathUtil', () => {
     expect(PredictionMathUtil.decimalFromProviderValue(0)).toBeNull();
   });
 });
+
+

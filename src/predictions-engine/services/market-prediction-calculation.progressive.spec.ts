@@ -60,3 +60,5 @@ describe('MarketPredictionCalculationService progressive calculation', () => {
     expect(calculateOne).toHaveBeenCalledTimes(FOOTBALL_MARKET_CATALOG.length);
   });
 });
+
+

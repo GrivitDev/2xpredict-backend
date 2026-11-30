@@ -72,3 +72,5 @@ SportsYoutubeHighlightSchema.index({ status: 1, nextRetryAt: 1, createdAt: 1 });
 SportsYoutubeHighlightSchema.index({ competitionId: 1, status: 1 });
 
 
+
+

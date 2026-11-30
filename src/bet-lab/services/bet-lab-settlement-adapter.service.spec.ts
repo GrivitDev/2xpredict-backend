@@ -21,7 +21,9 @@ describe('BetLabSettlementAdapterService idempotency', () => {
       legs: [
         {
           legId: 'leg-1',
+          eventId: 'fixture-1',
           status: BetLabLegStatus.OPEN,
+          decimalOdds: 1.5,
           settlementOutcome: undefined,
           settledAt: undefined,
         },
@@ -177,4 +179,30 @@ describe('BetLabSettlementAdapterService idempotency', () => {
     expect(h.wallet.save).not.toHaveBeenCalled();
     expect(h.ticket.save).not.toHaveBeenCalled();
   });
+
+  it('rejects a supplied gross return that does not reconcile with the immutable ticket odds', async () => {
+    const h = makeHarness();
+    const input = makeInput({ grossReturn: 175 });
+
+    await expect(h.service.applyResolvedTicket(input)).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(h.walletService.creditSettlementReturnInSession).not.toHaveBeenCalled();
+    expect(h.wallet.save).not.toHaveBeenCalled();
+    expect(h.ticket.save).not.toHaveBeenCalled();
+  });
+
+  it('rejects a ticket status that does not match its resolved legs and stored odds', async () => {
+    const h = makeHarness();
+    const input = makeInput({ ticketStatus: BetLabTicketStatus.PUSH });
+
+    await expect(h.service.applyResolvedTicket(input)).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(h.walletService.creditSettlementReturnInSession).not.toHaveBeenCalled();
+    expect(h.wallet.save).not.toHaveBeenCalled();
+    expect(h.ticket.save).not.toHaveBeenCalled();
+  });
+
 });
+

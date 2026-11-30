@@ -29,20 +29,26 @@ export interface ProviderSelectionPrice {
 export class MarketOddsService {
 
   /**
-   * Reads real provider 1X2 quotes persisted by OddsService. All three outcomes
-   * must have a valid, fresh provider quote. Freshness is supplied by the
-   * Odds module and is not independently reinterpreted here.
+   * Reads the current Grivit 1X2 price set, with external provider quotes kept
+   * as a compatible fallback. Grivit is the internal bookmaker of record, so
+   * its ESTIMATED priceType is valid prediction input when pricingSource and
+   * freshness identify it as a current Grivit model quote.
    */
   extractMatchResultOdds(context: PredictionMatchContext): MarketOddsBaseline | null {
-    const stored = (context.storedOdds ?? []).filter((quote) =>
-      quote.predictionReady === true
-      && quote.marketId === 'MATCH_RESULT'
-      && quote.priceType === 'PROVIDER'
-      && Number.isFinite(quote.decimalOdds)
-      && quote.decimalOdds > 1
-      && Boolean(quote.oddsCalculationMethod)
-      && quote.isFresh === true,
-    );
+    const stored = (context.storedOdds ?? []).filter((quote) => {
+      const isGrivitPrice = quote.priceType === 'ESTIMATED'
+        && (quote.pricingSource === 'GRIVIT_MODEL'
+          || String(quote.bookmaker ?? '').trim().toLowerCase() === 'grivit');
+      const isProviderPrice = quote.priceType === 'PROVIDER'
+        && (quote.provider === 'ESPN' || quote.provider === 'THE_ODDS_API');
+      return quote.predictionReady === true
+        && quote.marketId === 'MATCH_RESULT'
+        && (isGrivitPrice || isProviderPrice)
+        && Number.isFinite(quote.decimalOdds)
+        && quote.decimalOdds > 1
+        && Boolean(quote.oddsCalculationMethod)
+        && quote.isFresh === true;
+    });
     const priceFor = (key: string) => stored.find((quote) => quote.selectionKey === key)?.decimalOdds;
     const home = priceFor('HOME_WIN');
     const draw = priceFor('DRAW');
@@ -53,12 +59,22 @@ export class MarketOddsService {
     const totalImplied = 1 / decimalOdds.home + 1 / decimalOdds.draw + 1 / decimalOdds.away;
     if (!Number.isFinite(totalImplied) || totalImplied <= 0) return null;
 
+    const grivitCount = stored.filter((quote) =>
+      quote.pricingSource === 'GRIVIT_MODEL'
+      || String(quote.bookmaker ?? '').trim().toLowerCase() === 'grivit',
+    ).length;
+    const providerCount = stored.filter((quote) => quote.priceType === 'PROVIDER').length;
+
     return {
       home: (1 / decimalOdds.home) / totalImplied,
       draw: (1 / decimalOdds.draw) / totalImplied,
       away: (1 / decimalOdds.away) / totalImplied,
       decimalOdds,
-      source: 'STORED_PROVIDER',
+      source: grivitCount === 3
+        ? 'GRIVIT_MODEL'
+        : providerCount === 3
+          ? 'STORED_PROVIDER'
+          : 'MIXED_STORED_ODDS',
       normalized: true,
     };
   }
@@ -78,16 +94,20 @@ export class MarketOddsService {
         ? item.line === undefined
         : item.line !== undefined && Math.abs(Number(item.line) - Number(selection.line)) < 0.001),
     );
+    const isGrivitPrice = quote?.priceType === 'ESTIMATED'
+      && (quote.pricingSource === 'GRIVIT_MODEL'
+        || String(quote.bookmaker ?? '').trim().toLowerCase() === 'grivit');
+    const isProviderPrice = quote?.priceType === 'PROVIDER'
+      && (quote.provider === 'ESPN' || quote.provider === 'THE_ODDS_API');
     if (
       !quote
       || quote.predictionReady !== true
-      || (quote.priceType !== 'PROVIDER' && quote.priceType !== 'ESTIMATED')
+      || (!isProviderPrice && !isGrivitPrice)
       || !Number.isFinite(quote.decimalOdds)
       || quote.decimalOdds < 1.01
       || !quote.oddsCalculationMethod
       || quote.isFresh !== true
       || !['BOOKMAKER_ONLY', 'BOOKMAKER_PLUS_HISTORY', 'HISTORICAL_ONLY', 'PRIOR_ONLY'].includes(String(quote.oddsBasis))
-      || (quote.priceType === 'PROVIDER' && quote.provider !== 'ESPN' && quote.provider !== 'THE_ODDS_API')
     ) return null;
 
 
@@ -108,6 +128,8 @@ export class MarketOddsService {
     };
   }
 }
+
+
 
 
 

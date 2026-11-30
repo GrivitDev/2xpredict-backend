@@ -5,3 +5,5 @@ export enum PredictionRunStatus {
   PARTIAL = 'PARTIAL',
   FAILED = 'FAILED',
 }
+
+

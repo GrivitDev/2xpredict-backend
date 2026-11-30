@@ -153,3 +153,4 @@ describe('BetLabWalletService stake debit integrity', () => {
     expect(ledgerModel.create).not.toHaveBeenCalled();
   });
 });
+

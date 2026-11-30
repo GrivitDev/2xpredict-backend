@@ -83,3 +83,4 @@ export class BetLabWallet {
 export const BetLabWalletSchema = SchemaFactory.createForClass(BetLabWallet);
 BetLabWalletSchema.index({ balance: -1 });
 BetLabWalletSchema.index({ monthlyPeriodEnd: 1 });
+

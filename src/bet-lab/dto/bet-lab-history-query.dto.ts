@@ -36,3 +36,4 @@ export class BetLabLedgerQueryDto {
   @Max(BET_LAB_CONFIG.monitor.maximumHistoryPageSize)
   limit = BET_LAB_CONFIG.monitor.defaultHistoryPageSize;
 }
+

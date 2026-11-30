@@ -982,7 +982,8 @@ export class EspnV2Client {
 
   private isTransient(error: unknown): boolean {
     if (!axios.isAxiosError(error)) return false;
-    const status = error.response?.status;
+    const axiosError = error as AxiosError;
+    const status = axiosError.response?.status;
     if (
       status === 408 ||
       status === 425 ||
@@ -996,7 +997,7 @@ export class EspnV2Client {
       'ECONNRESET',
       'EAI_AGAIN',
       'ENOTFOUND',
-    ].includes(error.code ?? '');
+    ].includes(axiosError.code ?? '');
   }
 
   private retryAfterMs(error?: AxiosError): number | undefined {
@@ -1068,6 +1069,8 @@ export class EspnV2Client {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 }
+
+
 
 
 

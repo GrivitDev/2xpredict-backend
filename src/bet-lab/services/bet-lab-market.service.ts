@@ -188,8 +188,11 @@ export class BetLabMarketService {
     const contexts = await this.sportsRead.getFixtureContexts(
       fixtures.map((fixture) => fixture.id),
     );
-    const contextById = new Map(
-      contexts.map((context) => [context.fixture.id, context]),
+    const contextById = new Map<string, SportsFixtureContextReadModel>(
+      contexts.map((context): [string, SportsFixtureContextReadModel] => [
+        String(context.fixture.id),
+        context,
+      ]),
     );
     const identities = fixtures
       .map((fixture) => contextById.get(fixture.id))
@@ -214,8 +217,11 @@ export class BetLabMarketService {
       );
     }
 
-    const identityById = new Map(
-      identities.map((identity) => [identity.eventId, identity]),
+    const identityById = new Map<string, BetLabFixtureIdentity>(
+      identities.map((identity): [string, BetLabFixtureIdentity] => [
+        String(identity.eventId),
+        identity,
+      ]),
     );
     const items = fixtures.flatMap((fixture) => {
       const identity = identityById.get(fixture.id);
@@ -822,3 +828,4 @@ export class BetLabMarketService {
     return date;
   }
 }
+

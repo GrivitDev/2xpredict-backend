@@ -152,6 +152,14 @@ function attachSelectionTemplates(
     : definition;
 }
 
+const ACTIVE_PREDICTION_MARKET_KEYS = new Set<string>([
+  'MATCH_RESULT',
+  'DOUBLE_CHANCE',
+  'DRAW_NO_BET',
+  'GOALS_OVER_UNDER',
+  'BOTH_TEAMS_TO_SCORE',
+]);
+
 export const FOOTBALL_MARKET_CATALOG: readonly MarketDefinition[] =
   CANONICAL_MARKETS.map((market) =>
     attachSelectionTemplates({
@@ -165,7 +173,7 @@ export const FOOTBALL_MARKET_CATALOG: readonly MarketDefinition[] =
       period: market.period,
       lines: market.lines ? [...market.lines] : undefined,
       notes: market.notes,
-      pricingEnabled: market.pricingEnabled !== false,
+      pricingEnabled: ACTIVE_PREDICTION_MARKET_KEYS.has(market.predictionMarketKey),
       requiredData: market.requiredData ? [...market.requiredData] : [],
       minimumSampleSize: market.minimumSampleSize,
       selections: market.selections.map((selection) => ({
@@ -173,6 +181,13 @@ export const FOOTBALL_MARKET_CATALOG: readonly MarketDefinition[] =
         jsonVariable: selection.jsonVariable,
         fullName: selection.fullName,
         abbreviation: selection.abbreviation,
+        ...(selection.homeGoals !== undefined ? { homeGoals: selection.homeGoals } : {}),
+        ...(selection.awayGoals !== undefined ? { awayGoals: selection.awayGoals } : {}),
+        ...(selection.line !== undefined ? { line: selection.line } : {}),
+        ...(selection.handicap !== undefined ? { handicap: selection.handicap } : {}),
+        ...(selection.side !== undefined && (selection.side === 'HOME' || selection.side === 'AWAY')
+          ? { side: selection.side }
+          : {}),
       })),
     }),
   );
@@ -238,24 +253,21 @@ export const MARKET_DEFINITION_BY_KEY: ReadonlyMap<
 );
 
 /**
- * Persisted identifiers retained for historical reads and old records.
- * They are deliberately not part of the active canonical pricing catalogue.
- * Do not remove these enum values without a separate historical-data migration.
+ * Every persisted enum key that is no longer in the canonical 51-market
+ * catalogue remains readable as a legacy identifier. It is not calculated or
+ * newly exposed. Deriving this set prevents startup failure when the shared
+ * Odds catalogue removes markets while old prediction documents still exist.
  */
+const CANONICAL_PREDICTION_MARKET_KEY_SET = new Set(
+  FOOTBALL_MARKET_CATALOG.map((definition) => String(definition.key)),
+);
+
 export const LEGACY_PREDICTION_MARKET_KEYS: readonly PredictionMarket[] =
-  Object.freeze([
-    PredictionMarket.AWAY_CORNERS_OVER_UNDER,
-    PredictionMarket.AWAY_WIN_EITHER_HALF,
-    PredictionMarket.CLEAN_SHEET,
-    PredictionMarket.FIRST_HALF_DRAW_NO_BET,
-    PredictionMarket.HALF_TIME_EUROPEAN_HANDICAP,
-    PredictionMarket.HOME_CORNERS_OVER_UNDER,
-    PredictionMarket.HOME_WIN_EITHER_HALF,
-    PredictionMarket.PLAYER_SHOTS_ON_TARGET,
-    PredictionMarket.PLAYER_TO_SCORE_TWO_OR_MORE,
-    PredictionMarket.POSSESSION_OVER_UNDER,
-    PredictionMarket.WIN_TO_NIL,
-  ]);
+  Object.freeze(
+    Object.values(PredictionMarket).filter(
+      (key) => !CANONICAL_PREDICTION_MARKET_KEY_SET.has(key),
+    ),
+  );
 
 export function isCanonicalPredictionMarketKey(value: unknown): boolean {
   if (typeof value !== 'string' || !value.trim()) return false;
@@ -327,5 +339,8 @@ export function getMarketDefinition(key: string): MarketDefinition | undefined {
   if (!key?.trim()) return undefined;
   return MARKET_DEFINITION_BY_KEY.get(key.trim().toUpperCase() as PredictionMarket);
 }
+
+
+
 
 

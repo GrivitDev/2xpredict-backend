@@ -120,3 +120,4 @@ export class BetLabSettingsService {
     return Number.isSafeInteger(amount) && amount >= 0 ? amount : fallback;
   }
 }
+

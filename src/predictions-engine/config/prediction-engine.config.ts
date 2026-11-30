@@ -2,18 +2,21 @@ export const PREDICTION_ENGINE_CONFIG = {
   enabled: true,
   modelVersion: '2XP-FOOTBALL-3.2.0',
   queue: {
-    /** Periodic reconciliation only considers fixtures inside this rolling window. */
-    forwardWindowHours: 7 * 24,
-    /** Periodic reconciliation is a bounded recovery path; source events remain the primary trigger. */
-    syncIntervalMs: 10 * 60_000,
-    /** Ten-second polling avoids rapid queue checks while preserving responsiveness. */
-    workerIntervalMs: 10_000,
+    /** Discovery pre-registers fixtures up to 14 days ahead; it does not generate predictions early. */
+    forwardWindowHours: 14 * 24,
+    /** Six-hour reconciliation is recovery only; Sports outbox events can register newly changed fixtures. */
+    syncIntervalMs: 6 * 60 * 60_000,
+    /** Due T-72 jobs are checked at a modest cadence without aggressive database polling. */
+    workerIntervalMs: 15_000,
     /** One active calculation at a time; the shared limiter also caps all modules globally. */
     workerConcurrency: 1,
-    /** Source-change events are primary; retain a 72-hour recovery refresh for missed or silent updates. */
-    completedRefreshIntervalMs: 72 * 60 * 60 * 1000,
-    /** Retry exhausted jobs after a cooldown, even if source timestamps did not change. */
-    failedRecoveryIntervalMs: 30 * 60 * 1000,
+    /** Prediction generation is scheduled once, 72 hours before kickoff. */
+    predictionCheckpointHoursBeforeKickoff: 72,
+    /** Odds must have a completed T-80 snapshot for the same kickoff before a T-72 run starts. */
+    oddsCheckpointHoursBeforeKickoff: 80,
+    /** When the T-80 ledger is not complete at T-72, defer without consuming a generation retry. */
+    oddsCheckpointRetryIntervalMs: 10 * 60_000,
+    /** Retry genuine calculation failures with bounded exponential backoff. */
     maxAttempts: 4,
     retryBaseMs: 30_000,
     maxRetryMs: 10 * 60_000,
@@ -70,14 +73,16 @@ export const PREDICTION_ENGINE_CONFIG = {
   },
   curatedPredictions: {
     enabled: true,
-    /** Create the immutable curated snapshot during the final 48 hours before kickoff. */
+    /** Curated publication is downstream of the immutable T-72 market prediction snapshot. */
     horizonHours: 48,
     /** Recheck on the configured ten-minute cadence; published snapshots are never supplemented. */
     refreshIntervalMs: 10 * 60_000,
     minimumSelectionsPerMatch: 1,
     maximumSelectionsPerMatch: 7,
     /** Use final market probabilities after any active market-specific calibration correction. */
-    minimumProbability: 0.6,
+    minimumProbability: 0.8,
+    /** Evidence confidence is the uncapped, pre-calibration evidence assessment. */
+    minimumEvidenceConfidence: 70,
     minimumConfidence: 70,
     /** Data quality and safety/ranking scores inform ordering; they do not reject a priced selection. */
     minimumDataQuality: 0,
@@ -180,6 +185,3 @@ export const PREDICTION_ENGINE_CONFIG = {
 } as const;
 
 export type PredictionEngineConfig = typeof PREDICTION_ENGINE_CONFIG;
-
-
-

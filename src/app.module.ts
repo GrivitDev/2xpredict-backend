@@ -21,6 +21,7 @@ import { UploadsModule } from './uploads/uploads.module';
 import { AnalyticsModule } from './analytics/analytics.module';
 
 import { SportsModule } from './sports/sports.module';
+import { SportsProductionReadinessModule } from './sports/sports-production-readiness.module';
 import { UserSessionModule } from './user-session/user-session.module';
 
 import { AdminUsersModule } from './admin-users/admin-users.module';
@@ -59,10 +60,21 @@ import { RateLimitingModule } from './common/rate-limiting/rate-limiting.module'
 
       inject: [ConfigService],
 
-      useFactory: (configService: ConfigService) => ({
-        uri: configService.getOrThrow<string>('MONGODB_URI'),
-        monitorCommands: true,
-      }),
+      useFactory: (configService: ConfigService) => {
+        const isProduction =
+          configService.get<string>('NODE_ENV')?.toLowerCase() === 'production';
+        const explicitlyEnableAutoIndex =
+          configService.get<string>('MONGOOSE_AUTO_INDEX')?.toLowerCase() ===
+          'true';
+
+        return {
+          uri: configService.getOrThrow<string>('MONGODB_URI'),
+          monitorCommands: true,
+          // Production indexes are applied through the reviewed Stage 11
+          // migration script, not rebuilt automatically during every restart.
+          autoIndex: explicitlyEnableAutoIndex || !isProduction,
+        };
+      },
     }),
 
     NotificationsModule,
@@ -87,6 +99,7 @@ import { RateLimitingModule } from './common/rate-limiting/rate-limiting.module'
     PlanConfigModule,
 
     SportsModule,
+    SportsProductionReadinessModule,
 
     AdsModule,
     EmailModule,

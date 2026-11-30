@@ -75,6 +75,16 @@ export class SportsFixture implements Omit<SportsFixtureRecord, 'createdAt' | 'u
   @Prop({ type: Number, min: 1 })
   retentionDurationMonths?: number;
 
+  /** Durable per-fixture collection markers prevent repeated queue scheduling. */
+  @Prop({ type: Object, default: {} })
+  collectionState?: {
+    bootstrapSummary?: Record<string, unknown>;
+    preMatchSummary?: Record<string, unknown>;
+    postMatchSummary?: Record<string, unknown>;
+    live?: Record<string, unknown>;
+    retention?: Record<string, unknown>;
+  };
+
   @Prop({ type: Object })
   rawPayload?: Record<string, unknown>;
 
@@ -88,12 +98,17 @@ export class SportsFixture implements Omit<SportsFixtureRecord, 'createdAt' | 'u
 export const SportsFixtureSchema = SchemaFactory.createForClass(SportsFixture);
 SportsFixtureSchema.index({ competitionId: 1, seasonId: 1, kickoffAt: 1 });
 SportsFixtureSchema.index({ 'status.state': 1, kickoffAt: 1 });
+SportsFixtureSchema.index({ 'status.state': 1, kickoffAt: 1, completedAt: 1, competitionId: 1 }, { name: 'fixture_live_active_state_window' });
+SportsFixtureSchema.index({ 'collectionState.preMatchSummary.status': 1, kickoffAt: 1, competitionId: 1 }, { name: 'fixture_prematch_collection_state' });
+SportsFixtureSchema.index({ 'collectionState.postMatchSummary.status': 1, completedAt: -1, competitionId: 1 }, { name: 'fixture_postmatch_collection_state' });
 SportsFixtureSchema.index({ 'competitors.teamId': 1, kickoffAt: -1 });
 SportsFixtureSchema.index({ competitionId: 1, 'status.state': 1, kickoffAt: 1 });
 SportsFixtureSchema.index({ completedAt: -1, competitionId: 1, seasonId: 1 });
 SportsFixtureSchema.index({ retentionExpiresAt: 1, kickoffAt: 1 });
 // Supports stable ascending/descending keyset pagination across full-season fixture scans.
 SportsFixtureSchema.index({ kickoffAt: 1, id: 1 }, { name: 'fixture_kickoff_id_keyset' });
+
+
 
 
 

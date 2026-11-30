@@ -57,6 +57,26 @@ describe('EspnV2Normalizer season date ranges', () => {
     );
   });
 
+
+  it('does not filter catalogue leagues when ESPN omits the active flag', () => {
+    expect(normalizer.normalizeCompetition({ slug: 'eng.1' }, 'eng.1').isActive).toBe(true);
+    expect(normalizer.normalizeCompetition({ slug: 'unsupported.league' }, 'unsupported.league').isActive).toBe(true);
+  });
+
+  it('preserves ESPN league slugs containing underscores', () => {
+    expect(
+      normalizer.normalizeCompetition(
+        { slug: 'fifa.w.champions_cup' },
+        'fifa.w.champions_cup',
+      ).slug,
+    ).toBe('fifa.w.champions_cup');
+  });
+
+  it('respects an explicitly inactive provider league flag', () => {
+    expect(normalizer.normalizeCompetition({ slug: 'unsupported.league', active: false }, 'unsupported.league').isActive).toBe(false);
+    expect(normalizer.normalizeCompetition({ slug: 'eng.1', active: false }, 'eng.1').isActive).toBe(false);
+  });
+
   it('preserves valid aggregate dates for cross-calendar-year seasons', () => {
     const normalized = normalizer.normalizeSeason(
       {
@@ -72,3 +92,6 @@ describe('EspnV2Normalizer season date ranges', () => {
     expect(normalized.endDate?.toISOString()).toBe('2027-06-01T03:59:00.000Z');
   });
 });
+
+
+

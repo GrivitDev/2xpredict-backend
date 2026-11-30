@@ -21,3 +21,4 @@ export type BetLabOddsTimestampBasis =
   | 'PROVIDER_UPDATED_AT'
   | 'INGESTED_AT'
   | 'MODEL_GENERATED';
+

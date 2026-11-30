@@ -7,7 +7,7 @@ import { SubscriptionSchema } from '../subscriptions/schemas/subscription.schema
 import { UserSchema } from '../users/schemas/user.schema';
 import { AnalyticsEventSchema } from '../website-analytics/schemas/analytics-event.schema';
 import { AnalyticsSessionSchema } from '../website-analytics/schemas/analytics-session.schema';
-import { SportsCompetitionSchema } from '../sports/schemas/domain/competition.schema';
+import { SportsLeagueSchema } from '../sports/schemas/domain/league.schema';
 import { PromoSchema } from '../promos/schemas/promo.schema';
 import { PromoClaimSchema } from '../promos/schemas/promo-claim.schema';
 import { PromoRewardSchema } from '../promos/schemas/promo-reward.schema';
@@ -15,7 +15,7 @@ import { AnalyticsVisitorSchema } from '../website-analytics/schemas/analytics-v
 
 describe('Mongoose string-enum schema metadata', () => {
   const contracts: Array<{ label: string; schema: MongooseSchema; fields: string[] }> = [
-    { label: 'SportsCompetition', schema: SportsCompetitionSchema, fields: ['type', 'region'] },
+    { label: 'SportsLeague', schema: SportsLeagueSchema, fields: ['type', 'region'] },
     { label: 'AdDisplay', schema: AdDisplaySchema, fields: ['page', 'position', 'trigger', 'device'] },
     { label: 'AdEvent', schema: AdEventSchema, fields: ['type'] },
     { label: 'InternalAd', schema: InternalAdSchema, fields: ['displayLevel'] },

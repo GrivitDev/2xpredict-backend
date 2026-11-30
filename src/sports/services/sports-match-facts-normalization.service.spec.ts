@@ -25,9 +25,7 @@ describe('SportsMatchFactsNormalizationService', () => {
     periodScores: [],
   } as unknown as SportsFixtureRecord;
 
-  const service = new SportsMatchFactsNormalizationService({
-    saveMatchFacts: jest.fn(),
-  } as never);
+  const service = new SportsMatchFactsNormalizationService({} as never);
 
   const normalize = (rawPayload: Record<string, unknown>) => service.normalize({
     fixtureId: 'fixture:match-1',
@@ -343,4 +341,6 @@ describe('SportsMatchFactsNormalizationService', () => {
     expect(facts.sectionStatus.playerAppearances).toBe('NOT_PROVIDED');
   });
 });
+
+
 

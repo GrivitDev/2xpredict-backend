@@ -28,3 +28,4 @@ export function isSportsFixtureInProgress(value: SportsFixtureRecord | null | un
   if (!value?.status || isSportsFixtureFinished(value)) return false;
   return ['LIVE', 'HALFTIME', 'EXTRA_TIME', 'PENALTIES'].includes(value.status.state);
 }
+

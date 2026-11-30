@@ -24,6 +24,8 @@ export class SystemMonitorStorageService {
   private lastDatabaseHealth?: Record<string, unknown>;
   private lastDatabaseHealthAt = 0;
   private databaseHealthInFlight?: Promise<Record<string, unknown>>;
+  private storageStatsInFlight?: Promise<SystemMonitorStorageResponse>;
+  private persistenceInFlight?: Promise<Date | undefined>;
 
   constructor(
     @InjectConnection() private readonly connection: Connection,
@@ -37,15 +39,36 @@ export class SystemMonitorStorageService {
       await this.persistIfDue(this.cachedSnapshot);
       return this.cachedSnapshot;
     }
-    const snapshot = await this.collectStorageStats();
-    const persistedAt = await this.persistIfDue(snapshot);
-    const response: SystemMonitorStorageResponse = { ...snapshot, ...(persistedAt ? { persistedAt } : {}) };
-    this.cachedSnapshot = response;
-    this.cacheExpiresAt = now + this.cacheTtlMs;
-    return response;
+
+    // The collection-by-collection $collStats scan is deliberately coalesced:
+    // parallel dashboard/storage requests must not launch duplicate full scans.
+    if (this.storageStatsInFlight) return this.storageStatsInFlight;
+
+    const pending = (async (): Promise<SystemMonitorStorageResponse> => {
+      const snapshot = await this.collectStorageStats();
+      const persistedAt = await this.persistIfDue(snapshot);
+      const response: SystemMonitorStorageResponse = {
+        ...snapshot,
+        ...(persistedAt ? { persistedAt } : {}),
+      };
+      this.cachedSnapshot = response;
+      this.cacheExpiresAt = Date.now() + this.cacheTtlMs;
+      return response;
+    })();
+
+    this.storageStatsInFlight = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.storageStatsInFlight === pending) {
+        this.storageStatsInFlight = undefined;
+      }
+    }
   }
 
   async refreshStorageSnapshot(): Promise<SystemMonitorStorageResponse> {
+    // If a scan is already running, getStorageStats() joins it rather than
+    // creating a second collection-wide storage probe.
     this.cacheExpiresAt = 0;
     return this.getStorageStats();
   }
@@ -163,14 +186,27 @@ export class SystemMonitorStorageService {
   private async persistIfDue(snapshot: SnapshotShape): Promise<Date | undefined> {
     const now = Date.now();
     if (this.lastPersistedAt > 0 && now - this.lastPersistedAt < this.persistenceIntervalMs) return undefined;
+    if (this.persistenceInFlight) return this.persistenceInFlight;
+
+    const pending = (async (): Promise<Date | undefined> => {
+      try {
+        await this.snapshotModel.create({ capturedAt: snapshot.capturedAt, databaseName: snapshot.databaseName, totals: snapshot.totals, collections: snapshot.collections });
+        this.lastPersistedAt = Date.now();
+        return snapshot.capturedAt;
+      } catch (error) {
+        this.logger.warn(`Could not persist storage snapshot: ${this.errorMessage(error)}`);
+        // Monitoring should not take down application behavior if history persistence fails.
+        return undefined;
+      }
+    })();
+
+    this.persistenceInFlight = pending;
     try {
-      await this.snapshotModel.create({ capturedAt: snapshot.capturedAt, databaseName: snapshot.databaseName, totals: snapshot.totals, collections: snapshot.collections });
-      this.lastPersistedAt = now;
-      return snapshot.capturedAt;
-    } catch (error) {
-      this.logger.warn(`Could not persist storage snapshot: ${this.errorMessage(error)}`);
-      // Monitoring should not take down application behavior if history persistence fails.
-      return undefined;
+      return await pending;
+    } finally {
+      if (this.persistenceInFlight === pending) {
+        this.persistenceInFlight = undefined;
+      }
     }
   }
 

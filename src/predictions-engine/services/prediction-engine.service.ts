@@ -17,11 +17,8 @@ import {
   PredictionDataService,
   PredictionSourceRevisionChangedError,
 } from './prediction-data.service';
-import type { PredictionModelInput } from '../interfaces/prediction-match-context.interface';
-import { ExpectedGoalsService } from './expected-goals.service';
-import { MarketOddsService } from './market-odds.service';
+import { PredictionFeatureBuilderService } from './prediction-feature-builder.service';
 import { MarketPredictionCalculationService } from './market-prediction-calculation.service';
-import { PredictionMathUtil } from '../utils/prediction-math.util';
 import { PREDICTION_ENGINE_CONFIG } from '../config/prediction-engine.config';
 import { PickCenterService } from './pick-center.service';
 import { PredictionEngineMonitorService } from './prediction-engine-monitor.service';
@@ -30,6 +27,15 @@ import { MarketCalibrationService } from './market-calibration.service';
 import { SettlementTriggerService } from '../../settlement/services/settlement-trigger.service';
 import { FOOTBALL_MARKET_BY_PREDICTION_KEY } from '../../odds/catalog/football-market-catalog';
 import { hasReusableFinalMarketSnapshot } from '../utils/prediction-market-snapshot.util';
+import { OddsReadService } from '../../odds/services/odds-read.service';
+
+/** Retryable wait condition: T-72 is due, but the T-80 Grivit checkpoint is not committed yet. */
+export class PredictionOddsCheckpointNotReadyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PredictionOddsCheckpointNotReadyError';
+  }
+}
 
 @Injectable()
 export class PredictionEngineService {
@@ -41,8 +47,8 @@ export class PredictionEngineService {
     @InjectModel(PredictionRun.name)
     private readonly predictionRunModel: Model<PredictionRun>,
     private readonly predictionDataService: PredictionDataService,
-    private readonly expectedGoalsService: ExpectedGoalsService,
-    private readonly marketOddsService: MarketOddsService,
+    private readonly predictionFeatureBuilder: PredictionFeatureBuilderService,
+    private readonly oddsReadService: OddsReadService,
     private readonly marketCalculationService: MarketPredictionCalculationService,
     private readonly pickCenterService: PickCenterService,
     private readonly monitor: PredictionEngineMonitorService,
@@ -54,12 +60,26 @@ export class PredictionEngineService {
 
   async generateForFixture(
     eventId: string,
-    options: { forceRecalculation?: boolean } = {},
+    _options: { forceRecalculation?: boolean } = {},
   ): Promise<any> {
-    // Prediction generation is based on normalized Sports evidence and its
-    // regularized model baseline. Odds prices are optional enrichment, never a gate.
+    // The queue is the only generation entry point. This defensive ledger check
+    // also makes retries/admin calls idempotent after a completed or partial run.
+    const priorRun = await this.findExistingGeneratedRun(eventId);
+    if (priorRun) {
+      return {
+        ...priorRun,
+        eventId,
+        runId: priorRun.runId,
+        status: priorRun.status,
+        modelVersion: priorRun.modelVersion,
+        fixtureSourceRevision: priorRun.fixtureSourceRevision,
+        sourceRevisionFingerprint: priorRun.sourceRevisionFingerprint,
+        alreadyGenerated: true,
+      };
+    }
+
     const startedAt = new Date();
-    const forceRecalculation = options.forceRecalculation === true;
+    const forceRecalculation = false;
     const runId = randomUUID();
     const modelVersion = PREDICTION_ENGINE_CONFIG.modelVersion;
     let runRecordId: string | undefined;
@@ -69,7 +89,11 @@ export class PredictionEngineService {
       level: 'INFO',
       eventId,
       runId,
-      message: `Prediction generation started for Sports fixture ${eventId}.`,
+      message: `T-72 immutable prediction generation started for Sports fixture ${eventId}.`,
+      metadata: {
+        predictionCheckpointHoursBeforeKickoff: PREDICTION_ENGINE_CONFIG.queue.predictionCheckpointHoursBeforeKickoff,
+        oddsCheckpointHoursBeforeKickoff: PREDICTION_ENGINE_CONFIG.queue.oddsCheckpointHoursBeforeKickoff,
+      },
     });
 
     try {
@@ -80,61 +104,18 @@ export class PredictionEngineService {
       await this.predictionDataService.assertFixtureStillPreMatch(
         context.fixture.eventId,
       );
-
-      const expectedGoals = this.expectedGoalsService.estimate(context);
-      const marketOdds = this.marketOddsService.extractMatchResultOdds(context);
-      const scoreMatrixBase = PredictionMathUtil.scoreMatrix(
-        expectedGoals.home,
-        expectedGoals.away,
-        PREDICTION_ENGINE_CONFIG.model.maxGoals,
+      const checkpoint = await this.assertT72OddsCheckpoint(
+        context.fixture.eventId,
+        context.fixture.fixtureDate,
       );
+      const predictionCheckpointAt = checkpoint.predictionCheckpointAt;
+      const oddsCheckpointAt = checkpoint.oddsCheckpointAt;
+      const oddsCheckpointId = checkpoint.oddsCheckpointId;
 
-      // All market calculations are pre-match. Live score conditioning has
-      // deliberately been removed; fixtures cannot be forecast after kickoff.
-      let scoreMatrix = scoreMatrixBase;
-      if (
-        marketOdds &&
-        marketOdds.home !== undefined &&
-        marketOdds.draw !== undefined &&
-        marketOdds.away !== undefined
-      ) {
-        const modelResult =
-          PredictionMathUtil.resultProbabilities(scoreMatrixBase);
-        const oddsWeight = PREDICTION_ENGINE_CONFIG.model.oddsBlendWeight;
-        const reconciledResult = PredictionMathUtil.normalizeThreeWay({
-          home:
-            modelResult.home * (1 - oddsWeight) + marketOdds.home * oddsWeight,
-          draw:
-            modelResult.draw * (1 - oddsWeight) + marketOdds.draw * oddsWeight,
-          away:
-            modelResult.away * (1 - oddsWeight) + marketOdds.away * oddsWeight,
-        });
-        scoreMatrix = PredictionMathUtil.normalizeResultMatrix(
-          scoreMatrixBase,
-          reconciledResult,
-        );
-      }
-
-      const firstHalfMatrix = PredictionMathUtil.scoreMatrix(
-        expectedGoals.home * expectedGoals.homeFirstHalfGoalShare,
-        expectedGoals.away * expectedGoals.awayFirstHalfGoalShare,
-        PREDICTION_ENGINE_CONFIG.model.maxGoals,
-      );
-      const secondHalfMatrix = PredictionMathUtil.scoreMatrix(
-        expectedGoals.home * (1 - expectedGoals.homeFirstHalfGoalShare),
-        expectedGoals.away * (1 - expectedGoals.awayFirstHalfGoalShare),
-        PREDICTION_ENGINE_CONFIG.model.maxGoals,
-      );
-
-      const input: PredictionModelInput = {
-        context,
-        expectedGoals,
-        scoreMatrix,
-        firstHalfMatrix,
-        secondHalfMatrix,
-        marketOdds,
-        modelVersion,
-      };
+      // One shared feature build per fixture. Every active market engine now
+      // receives probabilities from the same expected-goals result and matrix.
+      const input = this.predictionFeatureBuilder.build(context, modelVersion);
+      const { expectedGoals, marketOdds } = input;
 
       const runCreated = await this.predictionRunModel.create({
         runId,
@@ -143,6 +124,11 @@ export class PredictionEngineService {
         fixtureDate: context.fixture.fixtureDate,
         retentionExpiresAt: context.fixture.retentionExpiresAt ?? null,
         fixtureSourceRevision: context.fixtureSourceRevision,
+        sourceRevisionFingerprint: context.sourceRevisionFingerprint,
+        predictionCheckpointAt,
+        oddsCheckpointId,
+        oddsCheckpointAt,
+        generatedAt: startedAt,
         status: PredictionRunStatus.PROCESSING,
         modelVersion,
         startedAt,
@@ -299,6 +285,9 @@ export class PredictionEngineService {
                     eventId: context.fixture.eventId,
                     leagueId: context.fixture.leagueId,
                     fixtureDate: context.fixture.fixtureDate,
+                    predictionCheckpointAt,
+                    oddsCheckpointId,
+                    oddsCheckpointAt,
                     retentionExpiresAt: context.fixture.retentionExpiresAt ?? null,
                     fixtureSourceRevision: context.fixtureSourceRevision,
                     sourceRevisionFingerprint: context.sourceRevisionFingerprint,
@@ -501,7 +490,8 @@ export class PredictionEngineService {
         ...expectedGoals.evidence,
         `Sports fixture source revision used: ${context.fixtureSourceRevision}.`,
         `Combined Sports source fingerprint used: ${context.sourceRevisionFingerprint}.`,
-        ...(forceRecalculation ? ['A durable Sports/projection trigger required all eligible markets to be recalculated.'] : []),
+        `Prediction snapshot checkpoint: ${predictionCheckpointAt.toISOString()} (T-${PREDICTION_ENGINE_CONFIG.queue.predictionCheckpointHoursBeforeKickoff}).`,
+        `Grivit Odds snapshot checkpoint: ${oddsCheckpointAt.toISOString()} (T-${PREDICTION_ENGINE_CONFIG.queue.oddsCheckpointHoursBeforeKickoff}); checkpointId=${oddsCheckpointId}.`,
         `Core evidence assessment: ${expectedGoals.evidenceLevel}; independent statistical evidence ${expectedGoals.independentEvidenceAvailable ? 'available' : 'unavailable'}.`,
         `Evidence counts: home form ${expectedGoals.homeRecentFormSamples}; away form ${expectedGoals.awayRecentFormSamples}; H2H ${expectedGoals.historicalHeadToHeadMatches}; league scored fixtures ${expectedGoals.leagueSamples}; matched standings for both teams ${expectedGoals.standingsStrengthAvailable ? 'yes' : 'no'}.`,
         `Market selection audit: ${providerMissingCount} calculated candidates use estimated Odds-module prices; ${providerPricedNonFinalAlternatives} other provider-priced candidates were not chosen as their market's single final outcome; ${pricedButUnmodelledSelections} Odds-ready quotes were retained as prices but withheld from prediction because no independent model probability was available.`,
@@ -528,6 +518,11 @@ export class PredictionEngineService {
         eventId: context.fixture.eventId,
         retentionExpiresAt: context.fixture.retentionExpiresAt ?? null,
         fixtureSourceRevision: context.fixtureSourceRevision,
+        sourceRevisionFingerprint: context.sourceRevisionFingerprint,
+        predictionCheckpointAt,
+        oddsCheckpointId,
+        oddsCheckpointAt,
+        generatedAt,
         status,
         modelVersion,
         startedAt,
@@ -601,7 +596,11 @@ export class PredictionEngineService {
         oddsBaseline: marketOdds,
         expectedGoals,
         sourceRevisionFingerprint: context.sourceRevisionFingerprint,
+        predictionCheckpointAt,
+        oddsCheckpointAt,
+        oddsCheckpointId,
         forceRecalculation,
+        alreadyGenerated: false,
         pickCenter: pickCenterResult,
       };
     } catch (error) {
@@ -647,6 +646,99 @@ export class PredictionEngineService {
       await this.monitor.recordRunFailed(eventId, runId, message);
       throw error;
     }
+  }
+
+  private async findExistingGeneratedRun(eventId: string): Promise<Record<string, any> | null> {
+    return await this.predictionRunModel
+      .findOne({
+        eventId: String(eventId),
+        status: { $in: [PredictionRunStatus.COMPLETED, PredictionRunStatus.PARTIAL] },
+      })
+      .sort({ completedAt: -1, startedAt: -1 })
+      .lean()
+      .exec() as Record<string, any> | null;
+  }
+
+  /** Enforce the one-time T-72 gate and require the exact matching committed T-80 ledger. */
+  async assertT72OddsCheckpoint(
+    eventId: string,
+    fixtureKickoffAt: Date | string,
+    now = new Date(),
+  ): Promise<{
+    predictionCheckpointAt: Date;
+    oddsCheckpointAt: Date;
+    oddsCheckpointId: string;
+  }> {
+    const kickoffAt = fixtureKickoffAt instanceof Date
+      ? fixtureKickoffAt
+      : new Date(fixtureKickoffAt);
+    if (!Number.isFinite(kickoffAt.getTime())) {
+      throw new UnprocessableEntityException(`Fixture ${eventId} has no valid kickoff time.`);
+    }
+    if (kickoffAt.getTime() <= now.getTime()) {
+      throw new UnprocessableEntityException(`Fixture ${eventId} has already reached kickoff; predictions cannot be generated after kickoff.`);
+    }
+
+    const predictionCheckpointAt = new Date(
+      kickoffAt.getTime()
+        - PREDICTION_ENGINE_CONFIG.queue.predictionCheckpointHoursBeforeKickoff * 60 * 60_000,
+    );
+    if (now.getTime() < predictionCheckpointAt.getTime()) {
+      throw new UnprocessableEntityException(
+        `Fixture ${eventId} is not due for prediction generation until ${predictionCheckpointAt.toISOString()}.`,
+      );
+    }
+
+    let readiness: Record<string, any> | undefined;
+    try {
+      const rows = await this.oddsReadService.getPredictionReadinessForEvents([String(eventId)]);
+      readiness = rows.get(String(eventId));
+    } catch (error) {
+      throw new PredictionOddsCheckpointNotReadyError(
+        `The Grivit T-80 checkpoint could not be verified for ${eventId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    if (!readiness || String(readiness.checkpointStatus ?? '').toUpperCase() !== 'COMPLETE') {
+      throw new PredictionOddsCheckpointNotReadyError(
+        `Grivit T-80 checkpoint is not complete for ${eventId}; prediction generation is deferred until the checkpoint is committed.`,
+      );
+    }
+
+    const committedKickoffAt = readiness.expectedKickoffAt instanceof Date
+      ? readiness.expectedKickoffAt
+      : new Date(String(readiness.expectedKickoffAt ?? ''));
+    const committedCheckpointAt = readiness.checkpointAt instanceof Date
+      ? readiness.checkpointAt
+      : new Date(String(readiness.checkpointAt ?? ''));
+    const expectedOddsCheckpointAt = new Date(
+      kickoffAt.getTime()
+        - PREDICTION_ENGINE_CONFIG.queue.oddsCheckpointHoursBeforeKickoff * 60 * 60_000,
+    );
+    if (!Number.isFinite(committedKickoffAt.getTime())
+      || committedKickoffAt.getTime() !== kickoffAt.getTime()
+      || !Number.isFinite(committedCheckpointAt.getTime())
+      || committedCheckpointAt.getTime() !== expectedOddsCheckpointAt.getTime()) {
+      throw new UnprocessableEntityException(
+        `The committed Grivit T-80 checkpoint for ${eventId} does not match the fixture's current kickoff time. The immutable Odds snapshot cannot be reused.`,
+      );
+    }
+
+    const checkpointId = String(readiness.checkpointId ?? '').trim();
+    if (!checkpointId) {
+      throw new UnprocessableEntityException(`The committed Grivit T-80 checkpoint for ${eventId} has no checkpoint identity.`);
+    }
+    if (readiness.ready !== true) {
+      throw new UnprocessableEntityException(
+        `The committed Grivit T-80 snapshot for ${eventId} does not contain a complete valid Grivit Match Result baseline.`,
+      );
+    }
+
+    return {
+      predictionCheckpointAt,
+      oddsCheckpointAt: expectedOddsCheckpointAt,
+      oddsCheckpointId: checkpointId,
+    };
   }
 
   /** Build an idempotent append-only snapshot for the prediction being replaced. */
@@ -703,6 +795,8 @@ export class PredictionEngineService {
   }
 
 }
+
+
 
 
 

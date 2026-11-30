@@ -35,6 +35,13 @@ export class SportsTeamForm implements SportsTeamFormRecord {
   @Prop({ required: true, type: Number, min: 0, index: true })
   sourceRevision!: number;
 
+  /** Fixture-level revision receipts make incremental updates idempotent. */
+  @Prop({ type: Object, default: {} })
+  appliedRevisions?: Record<string, { sourceRevision: number; sourceHash: string; contribution?: unknown }>;
+
+  @Prop({ required: true, type: Number, min: 0, default: 0 })
+  aggregateRevision?: number;
+
   createdAt!: Date;
   updatedAt!: Date;
 }
@@ -46,3 +53,5 @@ SportsTeamFormSchema.index(
   { unique: true },
 );
 SportsTeamFormSchema.index({ competitionId: 1, seasonId: 1, teamId: 1 });
+
+

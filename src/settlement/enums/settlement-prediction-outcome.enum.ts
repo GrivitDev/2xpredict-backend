@@ -8,3 +8,4 @@ export enum PredictionSettlementOutcome {
   HALF_LOST = 'HALF_LOST',
 }
 
+

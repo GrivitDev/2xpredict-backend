@@ -1,11 +1,17 @@
 import { OddsWorkerService } from './odds-worker.service';
-import { ODDS_CONFIG } from '../config/odds.config';
+import {
+  getGrivitCheckpointAt,
+  getGrivitCheckpointSchedule,
+  ODDS_CONFIG,
+} from '../config/odds.config';
 
-describe('OddsWorkerService seven-day pricing horizon', () => {
+describe('OddsWorkerService immutable T-80 checkpoint discovery', () => {
   const makeService = () => {
     const service = Object.create(OddsWorkerService.prototype) as any;
     service.stopping = false;
     service.busy = false;
+    service.cleanupBusy = false;
+    service.queueBusy = false;
     service.cursor = undefined;
     service.inventorySweepStartedAt = undefined;
     service.inventoryWindowFrom = undefined;
@@ -14,6 +20,9 @@ describe('OddsWorkerService seven-day pricing horizon', () => {
     service.inventorySweepFixtures = 0;
     service.inventorySweepSucceeded = 0;
     service.inventorySweepFailed = 0;
+    service.inventorySweepNoPriceCount = 0;
+    service.inventoryBackfillRequested = false;
+    service.inventoryBackfillInProgress = false;
     service.cyclesCompleted = 0;
     service.cyclesFailed = 0;
     service.consecutiveCycleFailures = 0;
@@ -24,70 +33,109 @@ describe('OddsWorkerService seven-day pricing horizon', () => {
     service.lastBatchSize = 0;
     service.lastRefreshedCount = 0;
     service.lastFailedCount = 0;
+    service.lastNoPriceCount = 0;
+    service.queuePasses = 0;
+    service.queueJobsClaimed = 0;
+    service.queueJobsCompleted = 0;
+    service.queueJobsFailed = 0;
+    service.retentionCyclesCompleted = 0;
+    service.retentionCyclesFailed = 0;
+    service.retentionConsecutiveFailures = 0;
+    service.lastRetentionFixtureCount = 0;
+    service.lastRetentionPages = 0;
+    service.lastCompletedRetentionCount = 0;
     service.backgroundWork = { acquire: jest.fn().mockResolvedValue(() => undefined) };
     service.sportsRead = { getFixtures: jest.fn().mockResolvedValue({ items: [], nextCursor: undefined }) };
-    service.oddsService = { pruneExpiredPrices: jest.fn() };
+    service.oddsService = { refreshFixture: jest.fn(), pruneExpiredPrices: jest.fn() };
     service.adminGateway = { setModuleOperationalStatus: jest.fn(), publishModuleEvent: jest.fn() };
-    service.queue = {};
+    service.checkpointModel = {
+      findOne: jest.fn().mockReturnValue({ lean: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(null) }) }),
+      create: jest.fn().mockResolvedValue({}),
+      updateOne: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue({ modifiedCount: 1 }) }),
+    };
     service.logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
     service.startedAt = new Date();
+    service.workerId = 'odds-test-worker';
     return service;
   };
 
-  it('keeps periodic inventory reconciliation on a two-minute fallback cadence', () => {
-    expect(ODDS_CONFIG.workerIntervalMs).toBe(2 * 60_000);
+  it('uses a light six-hour recovery scan and a fourteen-day discovery window', () => {
+    expect(ODDS_CONFIG.pricingCheckpointHoursBeforeKickoff).toBe(80);
+    expect(ODDS_CONFIG.workerIntervalMs).toBe(6 * 60 * 60_000);
+    expect(ODDS_CONFIG.pricingLookaheadHours).toBe(14 * 24);
   });
 
-  it('scans only the next seven days and prioritizes the nearest kickoffs', async () => {
+  it('calculates the T-80 checkpoint in UTC from the exact kickoff instant', () => {
+    const kickoff = new Date('2026-12-01T12:00:00.000Z');
+    expect(getGrivitCheckpointAt(kickoff)?.toISOString()).toBe('2026-11-28T04:00:00.000Z');
+  });
+
+  it('parks future checkpoints at T-80 and makes overdue checkpoints immediately due', () => {
+    const now = new Date('2026-11-27T12:00:00.000Z');
+    const futureKickoff = new Date('2026-12-01T12:00:00.000Z');
+    expect(getGrivitCheckpointSchedule(futureKickoff, now)?.toISOString())
+      .toBe('2026-11-28T04:00:00.000Z');
+    expect(getGrivitCheckpointSchedule(new Date('2026-11-30T12:00:00.000Z'), now)?.toISOString())
+      .toBe(now.toISOString());
+  });
+
+  it('discovers future fixtures but never calculates prices inside the discovery scan', async () => {
     const service = makeService();
-    const before = Date.now();
+    const kickoffAt = new Date(Date.now() + 5 * 24 * 60 * 60_000);
+    service.sportsRead.getFixtures.mockResolvedValue({
+      items: [{ id: 'fixture-t80', kickoffAt, status: { state: 'SCHEDULED', isFinal: false } }],
+      nextCursor: undefined,
+    });
+    const startedBefore = Date.now();
 
     await service.runSafely();
 
-    expect(service.sportsRead.getFixtures).toHaveBeenCalledTimes(1);
     const query = service.sportsRead.getFixtures.mock.calls[0][0];
-    expect(query.from.getTime()).toBeGreaterThanOrEqual(before);
-    expect(query.to.getTime() - query.from.getTime()).toBe(
-      ODDS_CONFIG.pricingLookaheadHours * 60 * 60_000,
-    );
+    expect(query.to.getTime() - query.from.getTime()).toBe(14 * 24 * 60 * 60_000);
     expect(query.sortOrder).toBe('ASC');
     expect(query.limit).toBe(ODDS_CONFIG.workerBatchSize);
-    expect(service.getMonitorStatus().configuredScanScope).toBe('UPCOMING_NEXT_7_DAYS');
+    expect(service.checkpointModel.create).toHaveBeenCalledTimes(1);
+    const queued = service.checkpointModel.create.mock.calls[0][0];
+    expect(queued.eventId).toBe('fixture-t80');
+    expect(queued.expectedKickoffAt.toISOString()).toBe(kickoffAt.toISOString());
+    expect(queued.checkpointAt.toISOString()).toBe(getGrivitCheckpointAt(kickoffAt)?.toISOString());
+    expect(queued.checkpointAt.getTime()).toBeGreaterThan(startedBefore);
+    expect(service.oddsService.refreshFixture).not.toHaveBeenCalled();
   });
 
-  it('does not price or trigger predictions for fixtures outside the horizon', async () => {
+  it('keeps fourteen-day price discovery independent from the seventy-two-hour prediction coverage window', () => {
     const service = makeService();
-    const outside = {
+    const fourDaysAway = {
+      id: 'fixture-four-days-away',
+      kickoffAt: new Date(Date.now() + 4 * 24 * 60 * 60_000),
+      status: { state: 'SCHEDULED', isFinal: false },
+    };
+    const twoDaysAway = {
+      ...fourDaysAway,
+      kickoffAt: new Date(Date.now() + 2 * 24 * 60 * 60_000),
+    };
+
+    expect(service.isWithinPricingWindow(fourDaysAway)).toBe(true);
+    expect(service.isWithinPricingWindow(twoDaysAway)).toBe(true);
+    // Prediction scheduling is owned by Predictions, not the Odds worker.
+    expect(ODDS_CONFIG.predictionCoverageWindowHours).toBe(72);
+  });
+
+  it('does not schedule a checkpoint for completed, live, cancelled or expired fixtures', () => {
+    const service = makeService();
+    const kickoffAt = new Date(Date.now() + 24 * 60 * 60_000);
+    for (const state of ['COMPLETED', 'LIVE', 'CANCELLED', 'ABANDONED']) {
+      expect(service.isCheckpointableFixture({
+        id: `fixture-${state}`,
+        kickoffAt,
+        status: { state, isFinal: state === 'COMPLETED' },
+      })).toBe(false);
+    }
+    expect(service.isWithinPricingWindow({
       id: 'fixture-outside-window',
-      kickoffAt: new Date(Date.now() + (ODDS_CONFIG.pricingLookaheadHours + 24) * 60 * 60_000),
-      status: { state: 'SCHEDULED', isFinal: false },
-    };
-
-    expect(service.isWithinPricingWindow(outside)).toBe(false);
-    expect(service.isUpcomingPredictionFixture(outside)).toBe(false);
-  });
-
-  it('keeps fixtures inside the horizon eligible', () => {
-    const service = makeService();
-    const inside = {
-      id: 'fixture-inside-window',
-      kickoffAt: new Date(Date.now() + 24 * 60 * 60_000),
-      status: { state: 'SCHEDULED', isFinal: false },
-    };
-
-    expect(service.isWithinPricingWindow(inside)).toBe(true);
-    expect(service.isUpcomingPredictionFixture(inside)).toBe(true);
-  });
-
-  it('still reprices cancelled fixtures inside the horizon to clear stale quotes', () => {
-    const service = makeService();
-    const cancelled = {
-      id: 'fixture-cancelled',
-      kickoffAt: new Date(Date.now() + 24 * 60 * 60_000),
-      status: { state: 'CANCELLED', isFinal: false },
-    };
-
-    expect(service.isWithinPricingWindow(cancelled)).toBe(true);
-    expect(service.isUpcomingPredictionFixture(cancelled)).toBe(false);
+      kickoffAt: new Date(Date.now() + 15 * 24 * 60 * 60_000),
+    })).toBe(false);
   });
 });
+
+

@@ -92,6 +92,12 @@ SettlementJobSchema.index(
   { unique: true, name: 'uniq_settlement_event_fingerprint' },
 );
 SettlementJobSchema.index({ status: 1, lockedAt: 1 });
+// Supports the active per-fixture lookup sorted by most recently updated job.
+SettlementJobSchema.index(
+  { eventId: 1, status: 1, updatedAt: -1 },
+  { name: 'idx_settlement_event_active_latest' },
+);
+
 
 
 

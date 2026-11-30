@@ -30,6 +30,28 @@ export interface OddsPricingContext {
   readiness: SportsFixtureReadiness;
 }
 
+export interface OddsMarketSelectionCoverage {
+  marketId: string;
+  expectedSelections: number;
+  pricedSelections: number;
+  missingSelections: string[];
+  complete: boolean;
+}
+
+export interface OddsPricingCoverageSummary {
+  expectedMarkets: number;
+  fullyPricedMarkets: number;
+  partiallyPricedMarkets: number;
+  unpricedMarkets: number;
+  expectedSelections: number;
+  pricedSelections: number;
+  missingSelections: number;
+  duplicatePriceRows: number;
+  unexpectedPriceRows: number;
+  complete: boolean;
+  markets: OddsMarketSelectionCoverage[];
+}
+
 export interface ModelSelectionPrice {
   marketId: string;
   selectionKey: string;
@@ -75,32 +97,17 @@ export class OddsPricingEngineService {
     this.assertCanonicalMarketCoverage();
   }
 
-  /** Fail fast when a newly enabled catalogue market has no Sports-backed pricing path. */
+  /** Fail fast if a production catalogue market has no calculation path. */
   private assertCanonicalMarketCoverage(): void {
-    const timelineMarkets = new Set(['RED_CARD', 'PENALTY_AWARDED', 'OWN_GOAL_SCORED']);
-    const goalOrderMarkets = new Set(['TEAM_TO_SCORE_FIRST', 'TEAM_TO_SCORE_LAST']);
     const unsupported: string[] = [];
 
     for (const market of FOOTBALL_MARKET_CATALOG) {
-      if (market.pricingEnabled === false) continue;
-      if (market.family === 'PLAYER') {
-        unsupported.push(market.id);
+      if (market.pricingEnabled !== true) {
+        unsupported.push(`${market.id} (disabled)`);
         continue;
       }
       if (market.family === 'STATISTICS') {
-        const supportedSelectionMode = market.selectionMode === 'OVER_UNDER'
-          || (market.selectionMode === 'STATIC' && market.selections.every((selection) =>
-            ['ODD', 'EVEN', 'HOME_WIN', 'DRAW', 'AWAY_WIN'].includes(selection.key),
-          ));
-        if (market.model !== 'COUNT_MODEL' || !market.statisticKey || !supportedSelectionMode) unsupported.push(market.id);
-        continue;
-      }
-      if (market.family === 'EVENTS' && market.model === 'COUNT_MODEL') {
-        if (!timelineMarkets.has(market.id)) unsupported.push(market.id);
-        continue;
-      }
-      if (market.family === 'EVENTS' && market.model === 'SCORE_MATRIX') {
-        if (!goalOrderMarkets.has(market.id)) unsupported.push(market.id);
+        if (market.model !== 'COUNT_MODEL' || !market.statisticKey) unsupported.push(market.id);
         continue;
       }
       if (market.model !== 'SCORE_MATRIX' && market.model !== 'PERIOD_MATRIX') {
@@ -108,8 +115,11 @@ export class OddsPricingEngineService {
       }
     }
 
+    if (FOOTBALL_MARKET_CATALOG.length !== 51) {
+      unsupported.push(`catalogue-size:${FOOTBALL_MARKET_CATALOG.length}`);
+    }
     if (unsupported.length) {
-      throw new Error(`Enabled canonical Odds markets have no Sports-backed pricing implementation: ${unsupported.join(', ')}`);
+      throw new Error(`Canonical Odds markets have no supported pricing implementation: ${unsupported.join(', ')}`);
     }
   }
 
@@ -124,8 +134,83 @@ export class OddsPricingEngineService {
     const prices = new Map<string, ModelSelectionPrice>();
     if (goals) this.priceScoreMarkets(context, goals, prices);
     this.priceStatMarkets(context, prices);
-    this.priceEventMarkets(context, prices);
     return [...prices.values()];
+  }
+
+  /**
+   * Reports selection-level pricing coverage against the canonical catalogue.
+   * This deliberately does not block pricing: downstream monitoring can see
+   * exactly which selections were produced without suppressing valid prices.
+   */
+  getCalculationCoverage(
+    prices: readonly ModelSelectionPrice[],
+  ): OddsPricingCoverageSummary {
+    const priceKeys = prices.map((price) => this.priceKey(price));
+    const uniquePriceKeys = new Set(priceKeys);
+    const duplicatePriceRows = Math.max(0, priceKeys.length - uniquePriceKeys.size);
+    const expectedPriceKeys = new Set(
+      FOOTBALL_MARKET_CATALOG.flatMap((market) =>
+        expandCanonicalSelections(market).map((selection) => this.priceKey({
+          marketId: market.id,
+          selectionKey: selection.key,
+          ...(selection.line !== undefined ? { line: selection.line } : {}),
+        })),
+      ),
+    );
+
+    let expectedSelections = 0;
+    let pricedSelections = 0;
+    let fullyPricedMarkets = 0;
+    let partiallyPricedMarkets = 0;
+    let unpricedMarkets = 0;
+
+    const markets: OddsMarketSelectionCoverage[] = FOOTBALL_MARKET_CATALOG.map((market) => {
+      const selections = expandCanonicalSelections(market);
+      const missingSelections = selections
+        .filter((selection) => !uniquePriceKeys.has(this.priceKey({
+          marketId: market.id,
+          selectionKey: selection.key,
+          ...(selection.line !== undefined ? { line: selection.line } : {}),
+        })))
+        .map((selection) => selection.key);
+      const pricedForMarket = selections.length - missingSelections.length;
+
+      expectedSelections += selections.length;
+      pricedSelections += pricedForMarket;
+
+      if (pricedForMarket === selections.length) fullyPricedMarkets += 1;
+      else if (pricedForMarket > 0) partiallyPricedMarkets += 1;
+      else unpricedMarkets += 1;
+
+      return {
+        marketId: market.id,
+        expectedSelections: selections.length,
+        pricedSelections: pricedForMarket,
+        missingSelections,
+        complete: missingSelections.length === 0,
+      };
+    });
+
+    const missingSelections = expectedSelections - pricedSelections;
+    const unexpectedPriceRows = [...uniquePriceKeys]
+      .filter((key) => !expectedPriceKeys.has(key)).length;
+    return {
+      expectedMarkets: FOOTBALL_MARKET_CATALOG.length,
+      fullyPricedMarkets,
+      partiallyPricedMarkets,
+      unpricedMarkets,
+      expectedSelections,
+      pricedSelections,
+      missingSelections,
+      duplicatePriceRows,
+      unexpectedPriceRows,
+      complete: missingSelections === 0 && duplicatePriceRows === 0 && unexpectedPriceRows === 0,
+      markets,
+    };
+  }
+
+  private priceKey(price: Pick<ModelSelectionPrice, 'marketId' | 'selectionKey' | 'line'>): string {
+    return `${price.marketId}:${price.selectionKey}:${price.line ?? '-'}`;
   }
 
   private buildGoalModel(context: OddsPricingContext): {
@@ -145,18 +230,28 @@ export class OddsPricingEngineService {
     const competitionSamples = Math.max(0, Number(context.competitionScoring?.fixturesPlayed ?? 0));
     const competitionHomeGoals = context.competitionScoring?.homeGoals;
     const competitionAwayGoals = context.competitionScoring?.awayGoals;
+    const competitionTotalGoals = context.competitionScoring?.totalGoals;
+    const competitionTotalRate = competitionSamples > 0
+      ? (typeof competitionTotalGoals === 'number' && Number.isFinite(competitionTotalGoals) && competitionTotalGoals >= 0
+          ? competitionTotalGoals / competitionSamples
+          : typeof context.competitionScoring?.averageGoalsPerFixture === 'number'
+            && Number.isFinite(context.competitionScoring.averageGoalsPerFixture)
+            && context.competitionScoring.averageGoalsPerFixture >= 0
+            ? context.competitionScoring.averageGoalsPerFixture
+            : undefined)
+      : undefined;
     const competitionHomeRate = competitionSamples > 0
       && typeof competitionHomeGoals === 'number'
       && Number.isFinite(competitionHomeGoals)
       && competitionHomeGoals >= 0
       ? competitionHomeGoals / competitionSamples
-      : undefined;
+      : competitionTotalRate !== undefined ? competitionTotalRate * 0.52 : undefined;
     const competitionAwayRate = competitionSamples > 0
       && typeof competitionAwayGoals === 'number'
       && Number.isFinite(competitionAwayGoals)
       && competitionAwayGoals >= 0
       ? competitionAwayGoals / competitionSamples
-      : undefined;
+      : competitionTotalRate !== undefined ? competitionTotalRate * 0.48 : undefined;
 
     // Each source is regularized toward a football prior instead of being
     // discarded until an arbitrary minimum sample has accumulated. Venue
@@ -223,18 +318,30 @@ export class OddsPricingEngineService {
       + (homeRecent?.goalsAgainst ?? baseAwayMean) * recentHomeWeight;
 
     const h2h = context.headToHead?.matches ?? [];
-    const recentH2h = h2h.slice(0, 8);
+    const recentH2h = h2h
+      .filter((item) => {
+        const containsBothTeams =
+          (item.homeTeamId === homeTeamId && item.awayTeamId === awayTeamId)
+          || (item.homeTeamId === awayTeamId && item.awayTeamId === homeTeamId);
+        return containsBothTeams
+          && Number.isFinite(Number(item.homeScore)) && Number(item.homeScore) >= 0
+          && Number.isFinite(Number(item.awayScore)) && Number(item.awayScore) >= 0;
+      })
+      .slice(0, 8);
     let adjustedHome = homeMean;
     let adjustedAway = awayMean;
     if (recentH2h.length > 0) {
-      const weights = recentH2h.map((item, index) => item.recencyWeight ?? 1 / (index + 1));
+      const weights = recentH2h.map((item, index) => {
+        const supplied = Number(item.recencyWeight);
+        return Number.isFinite(supplied) && supplied > 0 ? supplied : 1 / (index + 1);
+      });
       const totalWeight = weights.reduce((sum, value) => sum + value, 0);
       if (totalWeight > 0) {
         const h2hHome = recentH2h.reduce((sum, item, index) =>
-          sum + (item.homeTeamId === homeTeamId ? item.homeScore : item.awayScore) * weights[index], 0) / totalWeight;
+          sum + (item.homeTeamId === homeTeamId ? Number(item.homeScore) : Number(item.awayScore)) * weights[index], 0) / totalWeight;
         const h2hAway = recentH2h.reduce((sum, item, index) =>
-          sum + (item.homeTeamId === homeTeamId ? item.awayScore : item.homeScore) * weights[index], 0) / totalWeight;
-        const h2hWeight = recentH2h.length >= 3 ? 0.08 : recentH2h.length === 2 ? 0.04 : 0.02;
+          sum + (item.homeTeamId === homeTeamId ? Number(item.awayScore) : Number(item.homeScore)) * weights[index], 0) / totalWeight;
+        const h2hWeight = recentH2h.length >= 3 ? 0.10 : recentH2h.length === 2 ? 0.06 : 0.03;
         adjustedHome = homeMean * (1 - h2hWeight) + h2hHome * h2hWeight;
         adjustedAway = awayMean * (1 - h2hWeight) + h2hAway * h2hWeight;
       }
@@ -250,7 +357,7 @@ export class OddsPricingEngineService {
       context.awayAwayRecord?.away.played ?? 0,
       awayRecent?.sampleSize ?? 0,
     );
-    const sampleSize = Math.min(homeSamples, awaySamples);
+    const sampleSize = Math.max(homeSamples, awaySamples, recentH2h.length);
     const hasObservedEvidence = homeSamples > 0 || awaySamples > 0
       || competitionSamples > 0 || recentH2h.length > 0;
 
@@ -261,8 +368,8 @@ export class OddsPricingEngineService {
     const teamCoverage = (homeTeamCoverage + awayTeamCoverage) / 2;
     const balancedTeamCoverage = Math.min(1, sampleSize / 10);
     const venueCoverage = (
-      Number(Boolean(context.homeAwayRecord?.home))
-      + Number(Boolean(context.awayAwayRecord?.away))
+      Number((context.homeAwayRecord?.home?.played ?? 0) > 0)
+      + Number((context.awayAwayRecord?.away?.played ?? 0) > 0)
     ) / 2;
     const competitionCoverage = Math.min(1, competitionSamples / 10);
     const h2hCoverage = Math.min(1, recentH2h.length / 3);
@@ -355,17 +462,80 @@ export class OddsPricingEngineService {
     teamId: string,
     competitionId: string,
   ): { goalsFor: number; goalsAgainst: number; sampleSize: number } | null {
-    if (!teamData?.form?.length) return null;
-    const allResults = teamData.form.flatMap((record) => record.results ?? []);
-    const competitionResults = teamData.form
-      .filter((record) => !record.competitionId || record.competitionId === competitionId)
-      .flatMap((record) => record.results ?? []);
-    // Prefer same-competition form, but retain valid team form from other
-    // competitions when the target league has not started or has no sample.
+    if (!teamData) return null;
+
+    const observations = new Map<string, {
+      fixtureId: string;
+      kickoffAt: Date;
+      competitionId?: string;
+      goalsFor: number;
+      goalsAgainst: number;
+    }>();
+
+    const addObservation = (
+      fixtureIdValue: unknown,
+      kickoffValue: unknown,
+      competitionValue: unknown,
+      goalsForValue: unknown,
+      goalsAgainstValue: unknown,
+    ): void => {
+      const fixtureId = String(fixtureIdValue ?? '').trim();
+      const kickoffAt = kickoffValue instanceof Date ? kickoffValue : new Date(String(kickoffValue ?? ''));
+      const goalsFor = Number(goalsForValue);
+      const goalsAgainst = Number(goalsAgainstValue);
+      if (
+        !fixtureId || !Number.isFinite(kickoffAt.getTime())
+        || !Number.isFinite(goalsFor) || goalsFor < 0
+        || !Number.isFinite(goalsAgainst) || goalsAgainst < 0
+      ) return;
+      observations.set(fixtureId, {
+        fixtureId,
+        kickoffAt,
+        competitionId: String(competitionValue ?? '').trim() || undefined,
+        goalsFor,
+        goalsAgainst,
+      });
+    };
+
+    // The incremental Sports form projection is the preferred historical input.
+    for (const form of teamData.form ?? []) {
+      for (const result of form.results ?? []) {
+        addObservation(
+          result.fixtureId,
+          result.kickoffAt,
+          form.competitionId,
+          result.goalsFor,
+          result.goalsAgainst,
+        );
+      }
+    }
+
+    // Fixture snapshots are a fallback when form projections are not available.
+    for (const fixture of teamData.recentFixtures ?? []) {
+      const state = String(fixture.status?.state ?? '').toUpperCase();
+      const isCompleted = fixture.status?.isFinal === true
+        || state === 'COMPLETED'
+        || Boolean(fixture.completedAt);
+      if (!isCompleted) continue;
+      const team = fixture.competitors?.find((item) => item.teamId === teamId);
+      const opponent = fixture.competitors?.find((item) => item.teamId !== teamId);
+      if (!team || !opponent) continue;
+      addObservation(
+        fixture.id,
+        fixture.kickoffAt,
+        fixture.competitionId,
+        team.score,
+        opponent.score,
+      );
+    }
+
+    const allResults = [...observations.values()];
+    const competitionResults = allResults.filter((record) => !record.competitionId || record.competitionId === competitionId);
     const results = (competitionResults.length ? competitionResults : allResults)
       .sort((left, right) => right.kickoffAt.getTime() - left.kickoffAt.getTime())
       .slice(0, 5);
-    if (results.length < 1) return null;
+    if (!results.length) return null;
+
     let weightedGoalsFor = 0;
     let weightedGoalsAgainst = 0;
     let totalWeight = 0;
@@ -387,48 +557,28 @@ export class OddsPricingEngineService {
     if (!teamData?.recentFixtures?.length) return null;
     const observations: number[] = [];
     for (const fixture of teamData.recentFixtures) {
-      const total = fixture.periodScores.reduce((sum, item) => sum + (item.teamId === teamId && item.period === 1 ? item.score : 0), 0);
-      const full = fixture.competitors.find((item) => item.teamId === teamId)?.score;
-      if (typeof full === 'number' && full > 0 && fixture.periodScores.some((item) => item.teamId === teamId && item.period === 1)) {
+      const periodScores = Array.isArray(fixture.periodScores) ? fixture.periodScores : [];
+      const competitors = Array.isArray(fixture.competitors) ? fixture.competitors : [];
+      const total = periodScores.reduce((sum, item) => sum + (item.teamId === teamId && Number(item.period) === 1 ? Number(item.score) || 0 : 0), 0);
+      const full = Number(competitors.find((item) => item.teamId === teamId)?.score);
+      if (Number.isFinite(full) && full > 0 && periodScores.some((item) => item.teamId === teamId && Number(item.period) === 1)) {
         observations.push(clamp(total / full, 0.05, 0.95));
       }
     }
-    if (observations.length < 4) return null;
+    if (observations.length < 1) return null;
     return observations.reduce((sum, value) => sum + value, 0) / observations.length;
   }
 
   /**
-   * Sports is the authority on market-specific evidence coverage. The mandatory
-   * Match Result model is the exception: it uses the progressive score baseline
-   * and priors, while independent statistics/event markets retain their own gates.
+   * Readiness is an eligibility check for the fixture, not a historical sample
+   * quality gate. Every supported market is calculated from observed data and
+   * configured priors when its own sample is sparse or absent.
    */
   private isMarketReady(
-    market: CanonicalMarketDefinition,
+    _market: CanonicalMarketDefinition,
     readiness: SportsFixtureReadiness,
   ): boolean {
-    if (!readiness.fixtureEligible) return false;
-    if (market.family === 'PLAYER') return false;
-    // Match Result is the mandatory baseline market. The score matrix itself
-    // always exists because buildGoalModel regularizes missing evidence to priors.
-    if (market.id === 'MATCH_RESULT') return true;
-    if (market.family === 'STATISTICS') {
-      return market.statisticKey
-        ? readiness.teamStatistics[market.statisticKey]?.ready === true
-        : false;
-    }
-    if (market.family === 'EVENTS' && market.model === 'COUNT_MODEL') {
-      const eventReadiness = market.id === 'RED_CARD'
-        ? readiness.eventMarkets.redCard
-        : market.id === 'PENALTY_AWARDED'
-          ? readiness.eventMarkets.penaltyAwarded
-          : market.id === 'OWN_GOAL_SCORED'
-            ? readiness.eventMarkets.ownGoal
-            : null;
-      return eventReadiness?.ready === true;
-    }
-    if (market.model === 'PERIOD_MATRIX') return readiness.periodMatrix.ready;
-    if (market.model === 'SCORE_MATRIX') return readiness.scoreMatrix.ready;
-    return false;
+    return readiness?.fixtureEligible === true;
   }
 
   private priceScoreMarkets(context: OddsPricingContext, model: { full: ScoreMatrix; first: ScoreMatrix; second: ScoreMatrix; quality: number; sampleSize: number; observedPeriodSplit: boolean; oddsBasis: 'HISTORICAL_ONLY' | 'PRIOR_ONLY' }, out: Map<string, ModelSelectionPrice>): void {
@@ -436,60 +586,16 @@ export class OddsPricingEngineService {
     const awayTeam = context.match.awayTeam?.displayName ?? context.match.awayTeam?.name ?? 'Away Team';
     for (const market of FOOTBALL_MARKET_CATALOG) {
       const isSportsStatisticsMarket = market.family === 'STATISTICS';
-      const isTimelineFrequencyMarket = market.family === 'EVENTS' && market.model === 'COUNT_MODEL';
-      if (market.pricingEnabled === false || isSportsStatisticsMarket || isTimelineFrequencyMarket || market.family === 'PLAYER') continue;
+      if (market.pricingEnabled !== true || isSportsStatisticsMarket) continue;
       if (!this.isMarketReady(market, context.readiness)) continue;
       const selections = expandCanonicalSelections(market, homeTeam, awayTeam);
       for (const selection of selections) {
-        const probability = market.id === 'TEAM_TO_SCORE_FIRST' || market.id === 'TEAM_TO_SCORE_LAST'
-          ? this.goalOrderProbability(context, market.id, selection.key, model.full)
-          : this.scoreMarketProbability(market, selection, model.full, model.first, model.second);
+        const probability = this.scoreMarketProbability(market, selection, model.full, model.first, model.second);
         if (probability === null) continue;
         const periodQuality = market.model === 'PERIOD_MATRIX' && !model.observedPeriodSplit ? model.quality * 0.55 : model.quality;
-        const oddsBasis = market.id === 'MATCH_RESULT' ? model.oddsBasis : 'HISTORICAL_ONLY';
-        this.addPrice(out, market, selection, probability, periodQuality, model.sampleSize, this.scoreMethod(market), oddsBasis, market.id === 'MATCH_RESULT');
+        this.addPrice(out, market, selection, probability, periodQuality, model.sampleSize, this.scoreMethod(market), model.oddsBasis);
       }
     }
-  }
-
-  private goalOrderProbability(
-    context: OddsPricingContext,
-    marketId: 'TEAM_TO_SCORE_FIRST' | 'TEAM_TO_SCORE_LAST',
-    selectionKey: string,
-    matrix: ScoreMatrix,
-  ): number | null {
-    const noGoal = this.matrixProbability(matrix.values, (home, away) => home === 0 && away === 0);
-    if (selectionKey === 'NO_GOAL') return noGoal;
-    if (selectionKey !== 'HOME' && selectionKey !== 'AWAY') return null;
-
-    const homeMetrics = context.homeScoring?.metrics?.eventMetrics as Record<string, unknown> | undefined;
-    const awayMetrics = context.awayScoring?.metrics?.eventMetrics as Record<string, unknown> | undefined;
-    const coverageField = 'matchesWithTimeline';
-    const rateField = marketId === 'TEAM_TO_SCORE_FIRST' ? 'firstGoalRate' : 'lastGoalRate';
-    const homeCoverage = this.numberValue(homeMetrics?.[coverageField]) ?? 0;
-    const awayCoverage = this.numberValue(awayMetrics?.[coverageField]) ?? 0;
-    const homeRate = this.numberValue(homeMetrics?.[rateField]);
-    const awayRate = this.numberValue(awayMetrics?.[rateField]);
-    const modelShare = matrix.homeMean + matrix.awayMean > 0
-      ? matrix.homeMean / (matrix.homeMean + matrix.awayMean)
-      : 0.5;
-
-    let homeShare = modelShare;
-    if (
-      homeCoverage >= ODDS_CONFIG.minimumEventTimelineSampleSize &&
-      awayCoverage >= ODDS_CONFIG.minimumEventTimelineSampleSize &&
-      homeRate !== null && awayRate !== null && homeRate >= 0 && awayRate >= 0 &&
-      homeRate + awayRate > 0
-    ) {
-      const empiricalShare = homeRate / (homeRate + awayRate);
-      const empiricalWeight = clamp(Math.min(homeCoverage, awayCoverage) / 20, 0.20, 0.45);
-      homeShare = modelShare * (1 - empiricalWeight) + empiricalShare * empiricalWeight;
-    }
-
-    const scoredProbability = 1 - noGoal;
-    return selectionKey === 'HOME'
-      ? scoredProbability * homeShare
-      : scoredProbability * (1 - homeShare);
   }
 
   private scoreMarketProbability(market: CanonicalMarketDefinition, selection: CanonicalExpandedSelection, full: ScoreMatrix, first: ScoreMatrix, second: ScoreMatrix): number | null {
@@ -619,14 +725,6 @@ export class OddsPricingEngineService {
         if (key.startsWith('AWAY_BY_3')) return total(full, (h, a) => a - h >= 3);
         return null;
       }
-      case 'TEAM_TO_SCORE_FIRST':
-      case 'TEAM_TO_SCORE_LAST': {
-        const sum = full.homeMean + full.awayMean;
-        const noGoal = total(full, (h, a) => h === 0 && a === 0);
-        const scored = 1 - noGoal;
-        const homeShare = sum > 0 ? full.homeMean / sum : 0.5;
-        return key === 'HOME' ? scored * homeShare : key === 'AWAY' ? scored * (1 - homeShare) : key === 'NO_GOAL' ? noGoal : null;
-      }
       case 'HALF_TIME_RESULT':
         return key === 'HOME_WIN' ? result(first, 'HOME') : key === 'DRAW' ? result(first, 'DRAW') : key === 'AWAY_WIN' ? result(first, 'AWAY') : null;
       case 'SECOND_HALF_RESULT':
@@ -664,15 +762,11 @@ export class OddsPricingEngineService {
     }
   }
 
-  /**
-   * Prices every enabled team-stat market from the actual statistic sample
-   * stored by Sports. A missing metric or insufficient per-metric sample keeps
-   * that market unpriced; unrelated available statistics are not substituted.
-   */
+  /** Prices each team-stat market independently from observed values or its own prior. */
   private priceStatMarkets(context: OddsPricingContext, out: Map<string, ModelSelectionPrice>): void {
     for (const market of FOOTBALL_MARKET_CATALOG) {
       if (
-        market.pricingEnabled === false ||
+        market.pricingEnabled !== true ||
         market.family !== 'STATISTICS' ||
         market.model !== 'COUNT_MODEL' ||
         !market.statisticKey ||
@@ -713,93 +807,64 @@ export class OddsPricingEngineService {
           input.dataQuality,
           input.sampleSize,
           'SPORTS_DERIVED_TEAM_STATISTICS_POISSON',
+          input.sampleSize > 0 ? 'HISTORICAL_ONLY' : 'PRIOR_ONLY',
         );
       }
     }
   }
 
-  /** Prices match-event markets only when Sports has sufficient Plays coverage. */
-  private priceEventMarkets(context: OddsPricingContext, out: Map<string, ModelSelectionPrice>): void {
-    const metrics = context.competitionScoring?.eventMetrics;
-    if (!metrics) return;
-
-    const coverage = this.numberValue(metrics.timelineCoverageMatches) ?? 0;
-    const completedFixtures = context.competitionScoring?.fixturesPlayed ?? 0;
-    const coverageRate = completedFixtures > 0 ? coverage / completedFixtures : 0;
-    if (
-      coverage < ODDS_CONFIG.minimumEventTimelineSampleSize ||
-      coverageRate < ODDS_CONFIG.minimumEventTimelineCoverage
-    ) return;
-
-    const eventFields: Record<string, string> = {
-      RED_CARD: 'redCardMatches',
-      PENALTY_AWARDED: 'penaltyAwardedMatches',
-      OWN_GOAL_SCORED: 'ownGoalMatches',
-    };
-    for (const market of FOOTBALL_MARKET_CATALOG) {
-      if (
-        market.pricingEnabled === false ||
-        market.family !== 'EVENTS' ||
-        market.model !== 'COUNT_MODEL' ||
-        !this.isMarketReady(market, context.readiness)
-      ) continue;
-      const field = eventFields[market.id];
-      if (!field) continue;
-      const eventMatches = this.numberValue(metrics[field]);
-      if (eventMatches === null || eventMatches < 0 || eventMatches > coverage) continue;
-
-      // Jeffreys-style smoothing avoids an artificial 0% or 100% from a finite
-      // event sample while retaining the observed Sports frequency.
-      const yesProbability = clamp((eventMatches + 0.5) / (coverage + 1), 0.005, 0.995);
-      const sampleSize = Math.floor(coverage);
-      const quality = clamp(
-        0.55 + 0.30 * Math.min(1, coverageRate) + 0.10 * Math.min(1, sampleSize / 20),
-        0,
-        0.95,
-      );
-      for (const selection of expandCanonicalSelections(market)) {
-        const probability = selection.key === 'YES'
-          ? yesProbability
-          : selection.key === 'NO'
-            ? 1 - yesProbability
-            : null;
-        if (probability === null) continue;
-        this.addPrice(
-          out,
-          market,
-          selection,
-          probability,
-          quality,
-          sampleSize,
-          'SPORTS_MATCH_TIMELINE_EVENT_FREQUENCY',
-        );
-      }
-    }
-  }
-
-  private countModelInputs(market: CanonicalMarketDefinition, context: OddsPricingContext): CountModelInputs | null {
-    const home = this.statAverage(context.homeStatistics, market.statisticKey);
-    const away = this.statAverage(context.awayStatistics, market.statisticKey);
-    if (!home || !away) return null;
-    const sampleSize = Math.min(home.sampleSize, away.sampleSize);
-    if (sampleSize < (market.minimumSampleSize ?? ODDS_CONFIG.minimumStatisticalSampleSize)) return null;
-
-    const completedSamples = Math.min(
-      context.homeStatistics?.fixturesWithStatistics ?? sampleSize,
-      context.awayStatistics?.fixturesWithStatistics ?? sampleSize,
-    );
+  private countModelInputs(market: CanonicalMarketDefinition, context: OddsPricingContext): CountModelInputs {
+    const homeEstimate = this.statAverage(context.homeStatistics, market.statisticKey);
+    const awayEstimate = this.statAverage(context.awayStatistics, market.statisticKey);
+    const prior = this.statisticPrior(market.statisticKey);
+    const home = this.progressiveStatisticRate(homeEstimate, prior);
+    const away = this.progressiveStatisticRate(awayEstimate, prior);
+    const homeSamples = homeEstimate?.sampleSize ?? 0;
+    const awaySamples = awayEstimate?.sampleSize ?? 0;
+    const sampleSize = Math.max(homeSamples, awaySamples);
+    const sideCoverage = (homeEstimate ? 1 : 0) + (awayEstimate ? 1 : 0);
+    const sampleCoverage = Math.min(1, sampleSize / 8);
+    const competitionAvailable = Number(context.competitionScoring?.fixturesPlayed ?? 0) > 0;
     const dataQuality = clamp(
-      0.48 + 0.38 * Math.min(1, sampleSize / 10) + 0.08 * Math.min(1, completedSamples / 10) + (context.competitionScoring ? 0.06 : 0),
-      0,
-      0.96,
+      0.18 + 0.52 * sampleCoverage + 0.12 * (sideCoverage / 2)
+        + (competitionAvailable ? 0.08 : 0),
+      0.05,
+      0.90,
     );
+
     return {
-      home: home.average,
-      away: away.average,
-      total: home.average + away.average,
+      home,
+      away,
+      total: home + away,
       sampleSize,
       dataQuality,
     };
+  }
+
+  private progressiveStatisticRate(estimate: StatisticEstimate | null, prior: number): number {
+    if (!estimate || estimate.sampleSize <= 0 || !Number.isFinite(estimate.average)) return prior;
+    const priorSamples = ODDS_CONFIG.statisticPriorMatches;
+    return clamp(
+      (estimate.average * estimate.sampleSize + prior * priorSamples)
+        / (estimate.sampleSize + priorSamples),
+      0.01,
+      100,
+    );
+  }
+
+  private statisticPrior(key?: string): number {
+    const priors = ODDS_CONFIG.statisticPriors;
+    switch (key) {
+      case 'corners': return priors.corners;
+      case 'shots': return priors.shots;
+      case 'shotsOnTarget': return priors.shotsOnTarget;
+      case 'cards': return priors.cards;
+      case 'yellowCards': return priors.yellowCards;
+      case 'redCards': return priors.redCards;
+      case 'fouls': return priors.fouls;
+      case 'offsides': return priors.offsides;
+      default: return priors.shots;
+    }
   }
 
   private statisticScope(marketId: string): 'HOME' | 'AWAY' | 'TOTAL' {
@@ -812,16 +877,16 @@ export class OddsPricingEngineService {
     if (!aggregate || !key) return null;
     const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (normalizedKey === 'cards') {
+      const explicitTotal = this.findStatistic(aggregate, ['cards', 'totalcards']);
+      if (explicitTotal) return explicitTotal;
       const yellow = this.findStatistic(aggregate, this.statAliases('yellowCards'));
       const red = this.findStatistic(aggregate, this.statAliases('redCards'));
-      if (yellow && red) {
-        return {
-          average: yellow.average + red.average,
-          sampleSize: Math.min(yellow.sampleSize, red.sampleSize),
-        };
-      }
-      // An explicit total is acceptable; a single card colour is not a total.
-      return this.findStatistic(aggregate, ['cards', 'totalcards']);
+      if (!yellow && !red) return null;
+      return {
+        average: (yellow?.average ?? ODDS_CONFIG.statisticPriors.yellowCards)
+          + (red?.average ?? ODDS_CONFIG.statisticPriors.redCards),
+        sampleSize: Math.max(yellow?.sampleSize ?? 0, red?.sampleSize ?? 0),
+      };
     }
     return this.findStatistic(aggregate, this.statAliases(key));
   }
@@ -839,60 +904,47 @@ export class OddsPricingEngineService {
   private statAliases(key: string): string[] {
     const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
     const aliases: Record<string, string[]> = {
-      corners: ['corners', 'woncorners', 'cornerkicks', 'cornerkickswon', 'totalcorners'],
-      shots: ['shots', 'totalshots', 'shotsattempted'],
-      shotsontarget: ['shotsontarget', 'shotsongoal', 'ontargetattempts'],
+      corners: ['corners', 'cornersfor', 'woncorners', 'cornerkicks', 'cornerkickswon', 'totalcorners'],
+      shots: ['shots', 'totalshots', 'shotsattempted', 'shotsattemptedtotal'],
+      shotsontarget: ['shotsontarget', 'totalshotsontarget', 'shotsongoal', 'ontargetattempts'],
       cards: ['cards', 'yellowcards', 'redcards', 'totalcards'],
       yellowcards: ['yellowcards', 'yellowcard'],
       redcards: ['redcards', 'redcard'],
-      fouls: ['fouls', 'foulscommitted', 'totalfouls'],
-      offsides: ['offsides', 'offside'],
+      fouls: ['fouls', 'foulscommitted', 'foulcommitted', 'totalfouls'],
+      offsides: ['offsides', 'offside', 'totaloffsides'],
     };
     return aliases[normalizedKey] ?? [normalizeKey(key)];
   }
 
-  private numberValue(value: unknown): number | null {
-    if (value === null || value === undefined || value === '') return null;
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-
-  private addPrice(out: Map<string, ModelSelectionPrice>, market: CanonicalMarketDefinition, selection: CanonicalExpandedSelection, probability: number, quality: number, sampleSize: number, method: string, oddsBasis: 'HISTORICAL_ONLY' | 'PRIOR_ONLY' = 'HISTORICAL_ONLY', allowSparseBaseline = false): void {
+  private addPrice(
+    out: Map<string, ModelSelectionPrice>,
+    market: CanonicalMarketDefinition,
+    selection: CanonicalExpandedSelection,
+    probability: number,
+    quality: number,
+    sampleSize: number,
+    method: string,
+    oddsBasis: 'HISTORICAL_ONLY' | 'PRIOR_ONLY' = 'HISTORICAL_ONLY',
+  ): void {
     if (!Number.isFinite(probability)) return;
 
-    // Advanced markets retain their own evidence floors. The baseline 1X2
-    // market is explicitly allowed to price from regularized priors and sparse data.
-    const configuredMinimum = market.minimumSampleSize ?? (
-      market.family === 'STATISTICS'
-        ? ODDS_CONFIG.minimumStatisticalSampleSize
-        : market.family === 'EVENTS'
-          ? ODDS_CONFIG.minimumEventTimelineSampleSize
-          : ODDS_CONFIG.minimumHistoricalSampleSize
+    const safeProbability = clamp(
+      probability,
+      ODDS_CONFIG.modelProbabilityFloor,
+      ODDS_CONFIG.modelProbabilityCeiling,
     );
-    const requiredSampleSize = Math.max(
-      ODDS_CONFIG.minimumHistoricalSampleSize,
-      configuredMinimum,
-    );
-    if (!allowSparseBaseline && (
-      !Number.isFinite(sampleSize) ||
-      sampleSize < requiredSampleSize ||
-      !Number.isFinite(quality) ||
-      quality < ODDS_CONFIG.minimumPredictionDataQuality
-    )) return;
+    const fairOdds = Math.max(1.0001, round(1 / safeProbability, 4));
+    if (!Number.isFinite(fairOdds) || fairOdds <= 1 || fairOdds > ODDS_CONFIG.maximumDecimalOdds) return;
 
-    const safeProbability = clamp(probability, ODDS_CONFIG.modelProbabilityFloor, ODDS_CONFIG.modelProbabilityCeiling);
-    const fairOdds = round(1 / safeProbability, 4);
-    if (!Number.isFinite(fairOdds) || fairOdds < (allowSparseBaseline ? 1 : 1.01) || fairOdds > ODDS_CONFIG.maximumDecimalOdds) return;
     const key = `${market.id}:${selection.key}:${selection.line ?? '-'}`;
-    const dataQuality = round(quality, 4);
     out.set(key, {
       marketId: market.id,
       selectionKey: selection.key,
       ...(selection.line !== undefined ? { line: selection.line } : {}),
       fairProbability: round(safeProbability),
       fairOdds,
-      dataQuality,
-      sampleSize,
+      dataQuality: round(Number.isFinite(quality) ? clamp(quality, 0, 1) : 0, 4),
+      sampleSize: Number.isFinite(sampleSize) ? Math.max(0, Math.floor(sampleSize)) : 0,
       calculationMethod: method,
       predictionReady: true,
       oddsBasis,
@@ -974,10 +1026,6 @@ export class OddsPricingEngineService {
     return probability;
   }
 
-  private valueOrUndefined(...values: Array<number | undefined>): number | undefined {
-    return values.find((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0);
-  }
-
   private weightedMean(items: Array<{ value: number | undefined; weight: number }>): number | null {
     const valid = items.filter((item) => item.value !== undefined && Number.isFinite(item.value));
     if (!valid.length) return null;
@@ -986,5 +1034,4 @@ export class OddsPricingEngineService {
     return clamp(mean, 0.10, 5.0);
   }
 }
-
 

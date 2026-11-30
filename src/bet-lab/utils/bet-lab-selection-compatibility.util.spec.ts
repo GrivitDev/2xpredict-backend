@@ -44,3 +44,4 @@ describe('Bet Lab selection compatibility', () => {
     expect(error).toMatch(/cannot be combined/i);
   });
 });
+

@@ -49,3 +49,4 @@ export class UpdateBetLabVirtualPointsSettingsDto {
   @Type(() => BetLabMonthlyAllowanceByPlanDto)
   monthlyAllowanceByPlan!: BetLabMonthlyAllowanceByPlanDto;
 }
+

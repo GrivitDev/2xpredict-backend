@@ -34,8 +34,8 @@ export class SettlementAdminController {
   ) {}
 
   @Get('monitor')
-  getMonitor() {
-    return this.monitor.getOverview();
+  getMonitor(@Query('refresh') refresh?: string) {
+    return this.monitor.getOverview(refresh === 'true');
   }
 
   @Get('jobs')
@@ -112,3 +112,4 @@ export class SettlementAdminController {
     });
   }
 }
+

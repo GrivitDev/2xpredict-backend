@@ -66,7 +66,7 @@ export class PeriodMarketEngine {
         [
           ...(input.expectedGoals.observedPeriodSplit
             ? [`Team-specific first-half goal shares are derived from ${input.expectedGoals.homePeriodSplitSamples} home-team and ${input.expectedGoals.awayPeriodSplitSamples} away-team Sports period-score samples.`]
-            : ['At least one team lacks four usable Sports period-score samples; a 45% first-half share is assumed for that team and period-market quality is reduced by 45%.']),
+            : ['At least one team has no usable historical period-score observation; the configured 45% first-half share is used for that team.']),
           ...(definition.key === PredictionMarket.HALF_TIME_FULL_TIME
             ? ['Half-time and second-half score increments are combined to estimate the nine HT/FT outcomes.']
             : []),
@@ -81,7 +81,7 @@ export class PeriodMarketEngine {
         'Period-specific independent Poisson score distributions',
       dataQuality: this.dataQuality(input),
       diagnostics: [
-        'First-half and second-half rates use team-specific Sports period-score observations where at least four samples are available; otherwise the configured 45% share is an explicit assumption and period-market data quality is reduced by 45%.',
+        'First-half and second-half rates use any available team-specific Sports period-score observations; the configured 45% share is used only when a team has no usable period sample.',
       ],
     };
   }
@@ -129,10 +129,7 @@ export class PeriodMarketEngine {
       return key === 'YES' ? yes : 1 - yes;
     }
     if (marketKey === String(PredictionMarket.HALF_TIME_CORRECT_SCORE)) {
-      return selection.homeGoals !== undefined &&
-        selection.awayGoals !== undefined
-        ? (first[selection.homeGoals]?.[selection.awayGoals] ?? 0)
-        : null;
+      return this.correctScoreProbability(first, selection, 3);
     }
     if (marketKey === String(PredictionMarket.FIRST_HALF_GOALS_OVER_UNDER)) {
       return totalGoalsProbability(first, (total) =>
@@ -207,6 +204,39 @@ export class PeriodMarketEngine {
     return null;
   }
 
+
+  /** Exact first-half scores plus aggregate outcomes outside the listed grid. */
+  private correctScoreProbability(
+    matrix: number[][],
+    selection: ExpandedMarketSelection,
+    maximumListedGoals: number,
+  ): number | null {
+    const match = /^SCORE_(\d+)_(\d+)$/.exec(selection.key);
+    const homeGoals = selection.homeGoals ?? (match ? Number(match[1]) : undefined);
+    const awayGoals = selection.awayGoals ?? (match ? Number(match[2]) : undefined);
+    if (homeGoals !== undefined && awayGoals !== undefined) {
+      return matrix[homeGoals]?.[awayGoals] ?? 0;
+    }
+
+    let probability = 0;
+    for (let home = 0; home < matrix.length; home += 1) {
+      for (let away = 0; away < (matrix[home]?.length ?? 0); away += 1) {
+        if (home <= maximumListedGoals && away <= maximumListedGoals) continue;
+        const isSelected = selection.key === 'ANY_OTHER_HOME'
+          ? home > away
+          : selection.key === 'ANY_OTHER_DRAW'
+            ? home === away
+            : selection.key === 'ANY_OTHER_AWAY'
+              ? away > home
+              : false;
+        if (isSelected) probability += matrix[home][away];
+      }
+    }
+    return ['ANY_OTHER_HOME', 'ANY_OTHER_DRAW', 'ANY_OTHER_AWAY'].includes(selection.key)
+      ? PredictionMathUtil.clamp(probability, 0, 1)
+      : null;
+  }
+
   private halfTimeFullTimeProbability(
     key: string,
     first: number[][],
@@ -272,5 +302,7 @@ export class PeriodMarketEngine {
     return input.expectedGoals.observedPeriodSplit ? baseQuality : baseQuality * 0.55;
   }
 }
+
+
 
 

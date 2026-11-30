@@ -4,3 +4,5 @@ export enum SlipStatus {
   PUBLISHED = 'PUBLISHED',
   CANCELLED = 'CANCELLED',
 }
+
+

@@ -70,7 +70,7 @@ describe('PredictionAccessService commercial access policy', () => {
       plans.map(
         (plan) => PREDICTION_ACCESS_CONFIG.marketVisibility[plan].limit,
       ),
-    ).toEqual([3, 7, 16, 48, null]);
+    ).toEqual([3, 4, 5, 5, null]);
   });
 
   it('returns each fixture’s highest-ranked distinct Pick Center market groups up to the plan limit', () => {
@@ -211,4 +211,6 @@ describe('PredictionAccessService commercial access policy', () => {
     expect(policy.premium.sureOdds).toEqual(['SURE_2', 'SURE_5', 'SURE_7']);
   });
 });
+
+
 

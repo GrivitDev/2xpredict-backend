@@ -56,3 +56,4 @@ describe('SettlementTriggerService', () => {
     expect(queue.reconcileExistingUnsettledTargets).toHaveBeenCalledTimes(1);
   });
 });
+

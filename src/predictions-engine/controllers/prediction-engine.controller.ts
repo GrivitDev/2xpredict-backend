@@ -47,8 +47,8 @@ export class PredictionEngineController {
   }
 
   @Get('monitor')
-  getDashboard() {
-    return this.monitor.dashboard();
+  getDashboard(@Query('refresh') refresh?: string) {
+    return this.monitor.dashboard(refresh === 'true');
   }
 
   @Get('monitor/runs')
@@ -279,3 +279,5 @@ export class PredictionEngineController {
     return Number.isNaN(parsed.getTime()) ? undefined : parsed;
   }
 }
+
+

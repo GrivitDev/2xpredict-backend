@@ -4,6 +4,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { SportsModule } from '../sports/sports.module';
 import { BackgroundWorkModule } from '../common/background-work/background-work.module';
 import { FixtureOdds, FixtureOddsSchema } from './schemas/fixture-odds.schema';
+import { FixtureOddsCheckpoint, FixtureOddsCheckpointSchema } from './schemas/fixture-odds-checkpoint.schema';
 import { FixtureOddsHistory, FixtureOddsHistorySchema } from './schemas/fixture-odds-history.schema';
 import { OddsService } from './services/odds.service';
 import { OddsReadService } from './services/odds-read.service';
@@ -25,6 +26,7 @@ import { adminRealtimeRegistrationProvider } from '../realtime/admin-realtime-re
     MongooseModule.forFeature([
       { name: FixtureOdds.name, schema: FixtureOddsSchema },
       { name: FixtureOddsHistory.name, schema: FixtureOddsHistorySchema },
+      { name: FixtureOddsCheckpoint.name, schema: FixtureOddsCheckpointSchema },
     ]),
   ],
   controllers: [OddsCenterController],
@@ -39,5 +41,8 @@ import { adminRealtimeRegistrationProvider } from '../realtime/admin-realtime-re
   exports: [OddsReadService, OddsWorkerService],
 })
 export class OddsModule {}
+
+
+
 
 

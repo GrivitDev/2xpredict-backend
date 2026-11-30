@@ -80,5 +80,3 @@ export interface MarketPredictionCalculationResult {
   diagnostics: string[];
   dataQuality: number;
 }
-
-

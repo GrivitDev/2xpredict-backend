@@ -1,35 +1,86 @@
-import { BadRequestException, Controller, Get, Param, Query } from '@nestjs/common';
-import { SportsNewsCollectionService } from '../services/sports-news-collection.service';
+import { BadRequestException, Controller, Get, NotFoundException, Param, Query } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model } from 'mongoose';
 
-type NewsScope = 'SOCCER' | 'LEAGUE' | 'SUMMARY';
-const NEWS_SCOPES: NewsScope[] = ['SOCCER', 'LEAGUE', 'SUMMARY'];
+import { SportsMatchSummary } from '../schemas/domain/match-summary.schema';
 
-/** Read-only ESPN soccer news API. Collection remains queue-driven. */
+/** News is read from ESPN Summary payloads; no separate news collection or endpoint is used. */
 @Controller('sports/v2/news')
 export class SportsNewsController {
-  constructor(private readonly news: SportsNewsCollectionService) {}
+  constructor(
+    @InjectModel(SportsMatchSummary.name)
+    private readonly summaryModel: Model<any>,
+  ) {}
 
   @Get()
-  getNews(
+  async getNews(
     @Query('competitionId') competitionId?: string,
     @Query('teamId') teamId?: string,
-    @Query('scope') scope?: string,
-    @Query('limit') limit?: string,
-    @Query('before') before?: string,
+    @Query('limit') limitValue?: string,
+    @Query('before') beforeValue?: string,
   ) {
-    const parsedScope = scope?.trim().toUpperCase() as NewsScope | undefined;
-    if (parsedScope && !NEWS_SCOPES.includes(parsedScope)) throw new BadRequestException(`Unsupported news scope: ${scope}`);
-    const parsedLimit = limit === undefined ? undefined : Number(limit);
-    if (parsedLimit !== undefined && (!Number.isInteger(parsedLimit) || parsedLimit < 1)) {
-      throw new BadRequestException('limit must be a positive integer.');
-    }
-    const parsedBefore = before ? new Date(before) : undefined;
-    if (parsedBefore && Number.isNaN(parsedBefore.getTime())) throw new BadRequestException('Invalid before date.');
-    return this.news.getNews({ competitionId, teamId, scope: parsedScope, limit: parsedLimit, before: parsedBefore });
+    const limit = this.parseLimit(limitValue);
+    const before = beforeValue ? new Date(beforeValue) : undefined;
+    if (before && !Number.isFinite(before.getTime())) throw new BadRequestException('Invalid before date.');
+
+    const filter: Record<string, unknown> = { 'rawPayload.news.articles.0': { $exists: true } };
+    if (competitionId?.trim()) filter.competitionId = competitionId.trim();
+    if (before) filter.lastCollectedAt = { $lte: before };
+
+    const summaries = await this.summaryModel.find(filter)
+      .sort({ lastCollectedAt: -1 }).limit(250)
+      .select('fixtureId espnEventId competitionId rawPayload.news lastCollectedAt')
+      .lean().exec();
+
+    const articles = summaries.flatMap((summary: any) =>
+      (Array.isArray(summary.rawPayload?.news?.articles) ? summary.rawPayload.news.articles : [])
+        .map((article: any) => ({
+          ...article,
+          fixtureId: summary.fixtureId,
+          espnEventId: summary.espnEventId,
+          competitionId: summary.competitionId,
+          collectedAt: summary.lastCollectedAt,
+        })),
+    ).filter((article: any) => {
+      if (!teamId?.trim()) return true;
+      const teamIds = [
+        ...(Array.isArray(article.teamIds) ? article.teamIds : []),
+        ...(Array.isArray(article.teams) ? article.teams.map((team: any) => String(team?.id ?? team?.teamId ?? '')) : []),
+      ].map(String);
+      return teamIds.includes(teamId.trim());
+    }).sort((a: any, b: any) => new Date(b.published ?? b.publishedAt ?? b.collectedAt).getTime()
+      - new Date(a.published ?? a.publishedAt ?? a.collectedAt).getTime());
+
+    return { data: articles.slice(0, limit), total: articles.length, limit };
   }
 
   @Get(':articleId')
-  getArticle(@Param('articleId') articleId: string) {
-    return this.news.getNewsArticle(articleId);
+  async getArticle(@Param('articleId') articleId: string) {
+    const summaries = await this.summaryModel.find({ 'rawPayload.news.articles.0': { $exists: true } })
+      .sort({ lastCollectedAt: -1 }).limit(500)
+      .select('fixtureId espnEventId competitionId rawPayload.news lastCollectedAt')
+      .lean().exec();
+    for (const summary of summaries as any[]) {
+      const articles = Array.isArray(summary.rawPayload?.news?.articles) ? summary.rawPayload.news.articles : [];
+      const article = articles.find((item: any) =>
+        String(item?.id ?? item?.uid ?? item?.links?.web?.href ?? '') === articleId,
+      );
+      if (article) return {
+        ...article, fixtureId: summary.fixtureId, espnEventId: summary.espnEventId,
+        competitionId: summary.competitionId, collectedAt: summary.lastCollectedAt,
+      };
+    }
+    throw new NotFoundException('News article not found in collected Summary payloads.');
+  }
+
+  private parseLimit(value?: string): number {
+    if (value === undefined) return 30;
+    const parsed = Number(value);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+      throw new BadRequestException('limit must be an integer between 1 and 100.');
+    }
+    return parsed;
   }
 }
+
+

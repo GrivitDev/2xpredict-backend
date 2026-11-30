@@ -55,3 +55,5 @@ MarketPredictionHistorySchema.index(
   { retentionExpiresAt: 1 },
   { expireAfterSeconds: 0, name: 'ttl_market_prediction_history_expiry' },
 );
+
+

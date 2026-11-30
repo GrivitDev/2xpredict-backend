@@ -55,3 +55,5 @@ export class SportsAthlete {
 
 export const SportsAthleteSchema = SchemaFactory.createForClass(SportsAthlete);
 SportsAthleteSchema.index({ lastName: 1, firstName: 1 });
+
+

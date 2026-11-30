@@ -114,3 +114,4 @@ describe('MarketPredictionCalculationService probability and confidence separati
     expect(marketOddsService.extractSelectionPrice).toHaveBeenCalledTimes(3);
   });
 });
+

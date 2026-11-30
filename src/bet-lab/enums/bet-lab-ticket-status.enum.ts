@@ -19,3 +19,4 @@ export const BET_LAB_TERMINAL_TICKET_STATUSES: readonly BetLabTicketStatus[] = [
   BetLabTicketStatus.PARTIALLY_LOST,
   BetLabTicketStatus.CANCELLED,
 ];
+

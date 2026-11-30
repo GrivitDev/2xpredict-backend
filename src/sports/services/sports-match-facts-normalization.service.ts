@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model } from 'mongoose';
 
 import type { SportsFixtureRecord } from '../interfaces/sports-domain.interface';
 import type {
@@ -19,7 +21,7 @@ import type {
   SportsNormalizedStatistic,
   SportsNormalizedTeamStatistics,
 } from '../interfaces/sports-match-facts.interface';
-import { SportsPersistenceService } from './sports-persistence.service';
+import { SportsMatchFacts } from '../schemas/domain/match-facts.schema';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -121,18 +123,41 @@ const COUNT_STATISTICS = new Set([
 
 @Injectable()
 export class SportsMatchFactsNormalizationService {
-  constructor(private readonly persistence: SportsPersistenceService) {}
+  constructor(
+    @InjectModel(SportsMatchFacts.name)
+    private readonly factsModel: Model<any>,
+  ) {}
 
   async normalizeAndPersist(
     input: SportsMatchFactsNormalizationInput,
   ): Promise<{ revision: number; changed: boolean; sectionStatus: SportsMatchFactsWrite['sectionStatus'] }> {
-    const normalized = this.normalize(input);
-    const saved = await this.persistence.saveMatchFacts(normalized);
-    return {
-      revision: saved.revision,
-      changed: saved.changed,
-      sectionStatus: normalized.sectionStatus,
-    };
+    return this.persistNormalized(this.normalize(input));
+  }
+
+  async persistNormalized(
+    normalized: SportsMatchFactsWrite,
+  ): Promise<{ revision: number; changed: boolean; sectionStatus: SportsMatchFactsWrite['sectionStatus'] }> {
+    const existing = await this.factsModel.findOne({ fixtureId: normalized.fixtureId })
+      .select('normalizationHash revision').lean().exec() as
+      | { normalizationHash?: string; revision?: number }
+      | null;
+
+    if (existing?.normalizationHash === normalized.normalizationHash) {
+      return {
+        revision: Number(existing.revision ?? 1),
+        changed: false,
+        sectionStatus: normalized.sectionStatus,
+      };
+    }
+
+    const revision = Math.max(1, Number(existing?.revision ?? 0) + 1);
+    await this.factsModel.updateOne(
+      { fixtureId: normalized.fixtureId },
+      { $set: { ...normalized, revision } },
+      { upsert: true, setDefaultsOnInsert: true },
+    ).exec();
+
+    return { revision, changed: true, sectionStatus: normalized.sectionStatus };
   }
 
   normalize(input: SportsMatchFactsNormalizationInput): SportsMatchFactsWrite {
@@ -842,4 +867,6 @@ export class SportsMatchFactsNormalizationService {
     return value.toLowerCase().replace(/[^a-z0-9]/g, '');
   }
 }
+
+
 

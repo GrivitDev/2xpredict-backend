@@ -4,3 +4,5 @@ export enum PredictionStatus {
   UNAVAILABLE = 'UNAVAILABLE',
   FAILED = 'FAILED',
 }
+
+

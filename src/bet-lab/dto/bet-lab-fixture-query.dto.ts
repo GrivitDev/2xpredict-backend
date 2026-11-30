@@ -38,3 +38,4 @@ export class BetLabFixtureQueryDto {
   @Max(100)
   limit = 20;
 }
+

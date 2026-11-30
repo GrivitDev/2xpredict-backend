@@ -67,6 +67,8 @@ export interface StoredFixtureOdds {
   priceType: 'PROVIDER' | 'ESTIMATED';
   provider?: OddsProvider | null;
   bookmaker?: string | null;
+  /** Identifies internally calculated bookmaker prices supplied by the Odds module. */
+  pricingSource?: 'GRIVIT_MODEL' | null;
   providerUpdatedAt?: Date | null;
   fairOdds?: number | null;
   oddsBasis?: OddsBasis | null;
@@ -222,5 +224,7 @@ export interface PredictionModelInput {
   marketOdds: MarketOddsBaseline | null;
   modelVersion: string;
 }
+
+
 
 

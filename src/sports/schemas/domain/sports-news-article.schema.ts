@@ -107,3 +107,5 @@ SportsNewsArticleSchema.index({ canonicalUrl: 1 }, { unique: true, sparse: true 
 SportsNewsArticleSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0, name: 'expiresAt_1' });
 
 
+
+

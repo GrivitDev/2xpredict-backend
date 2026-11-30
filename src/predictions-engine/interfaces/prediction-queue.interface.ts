@@ -15,3 +15,5 @@ export interface PredictionQueueWorkItem {
   attempts: number;
   summaryCollectedAt?: Date | string | null;
 }
+
+

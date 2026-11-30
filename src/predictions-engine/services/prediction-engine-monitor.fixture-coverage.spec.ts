@@ -207,3 +207,5 @@ describe('PredictionEngineMonitorService fixture coverage inventory', () => {
     expect(outsideHorizon.coverageState).toBe('OUTSIDE_REQUIRED_HORIZONS');
   });
 });
+
+

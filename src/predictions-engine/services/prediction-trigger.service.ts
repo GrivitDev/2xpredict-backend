@@ -1,5 +1,4 @@
 import { Injectable } from '@nestjs/common';
-import { PredictionEngineService } from './prediction-engine.service';
 import { PredictionQueueService } from './prediction-queue.service';
 import { PredictionQueueWorkerService } from './prediction-queue-worker.service';
 import { PredictionEngineMonitorService } from './prediction-engine-monitor.service';
@@ -8,7 +7,6 @@ import { OddsWorkerService } from '../../odds/services/odds-worker.service';
 @Injectable()
 export class PredictionTriggerService {
   constructor(
-    private readonly engine: PredictionEngineService,
     private readonly queue: PredictionQueueService,
     private readonly worker: PredictionQueueWorkerService,
     private readonly monitor: PredictionEngineMonitorService,
@@ -16,14 +14,28 @@ export class PredictionTriggerService {
   ) {}
 
   async generateFixture(eventId: string): Promise<unknown> {
-    const result: unknown = await this.engine.generateForFixture(eventId);
+    const result = await this.queue.requestFixtureRefresh(
+      eventId,
+      `admin-t72-registration:${Date.now()}`,
+    );
     await this.monitor.recordEvent({
       type: 'ADMIN_ACTION',
       level: 'INFO',
       eventId,
-      message: `Prediction generation manually triggered for event ${eventId}.`,
+      message: result === 'QUEUED'
+        ? `T-72 prediction checkpoint registration requested for event ${eventId}; direct or early generation is disabled.`
+        : `T-72 prediction registration was not accepted for event ${eventId}; the fixture may be terminal or already processed.`,
+      metadata: { result, generationPolicy: 'ONE_TIME_T72' },
     });
-    return result;
+    return {
+      accepted: result === 'QUEUED',
+      eventId,
+      status: result === 'QUEUED' ? 'SCHEDULED_FOR_T72' : 'NOT_SCHEDULED',
+      generationPolicy: 'ONE_TIME_T72_AFTER_COMMITTED_T80_ODDS',
+      message: result === 'QUEUED'
+        ? 'The fixture is registered for its T-72 checkpoint. The worker will generate predictions automatically when due.'
+        : 'No new prediction job was created. Completed and terminal fixtures are not reopened.',
+    };
   }
 
   async synchronizeQueue(force = false): Promise<unknown> {
@@ -32,8 +44,8 @@ export class PredictionTriggerService {
 
   /**
    * Reconcile both independent pipelines for the configured upcoming window.
-   * Odds is scheduled through its bounded inventory worker; predictions are
-   * inserted/refreshed through the durable prediction queue.
+   * Odds schedules the immutable T-80 price checkpoint; predictions schedule
+   * a separate one-time T-72 generation checkpoint.
    */
   async backfillUpcomingFixtures(): Promise<Record<string, unknown>> {
     const oddsBackfill = this.oddsWorker.requestInventoryBackfill();
@@ -58,7 +70,7 @@ export class PredictionTriggerService {
       predictions: predictionQueue,
       processing: 'BACKGROUND_DURABLE_WORKERS',
       coverageAuditEndpoint: '/predictions-engine/monitor/market-coverage',
-      note: 'This request schedules idempotent backfill work. It does not wait for every fixture to finish; use the paginated coverage audit to verify completion.',
+      note: 'This request schedules idempotent T-80 Odds and T-72 prediction work. It does not generate predictions early or reopen completed snapshots; use the paginated coverage audit to verify completion.',
     };
   }
 
@@ -71,5 +83,7 @@ export class PredictionTriggerService {
     return this.worker.runOneNow();
   }
 }
+
+
 
 

@@ -56,3 +56,5 @@ export class SportsPlayerEventTotals implements SportsPlayerEventTotalsRecord {
 export const SportsPlayerEventTotalsSchema = SchemaFactory.createForClass(SportsPlayerEventTotals);
 SportsPlayerEventTotalsSchema.index({ athleteId: 1, competitionId: 1, seasonId: 1 }, { unique: true });
 
+
+

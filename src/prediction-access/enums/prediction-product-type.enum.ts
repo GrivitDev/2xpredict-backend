@@ -19,3 +19,4 @@ export enum SureOddsTier {
 }
 
 export type SlipAccessPlan = 'regular' | 'vip' | 'premium';
+

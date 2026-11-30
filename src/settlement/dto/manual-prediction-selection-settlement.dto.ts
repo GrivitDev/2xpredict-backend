@@ -11,3 +11,4 @@ export class ManualPredictionSelectionSettlementDto {
   @MaxLength(500)
   reason!: string;
 }
+

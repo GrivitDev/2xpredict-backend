@@ -13,15 +13,16 @@ import {
 
 import { PREDICTION_ENGINE_CONFIG } from '../config/prediction-engine.config';
 import { PredictionQueueService } from './prediction-queue.service';
-import { PredictionEngineService } from './prediction-engine.service';
+import {
+  PredictionEngineService,
+  PredictionOddsCheckpointNotReadyError,
+} from './prediction-engine.service';
 import { PredictionEngineMonitorService } from './prediction-engine-monitor.service';
 import { SystemMonitorService } from '../../system-monitor/system-monitor.service';
 import { MarketCalibrationService } from './market-calibration.service';
 import { CuratedPredictionService } from './curated-prediction.service';
 import { SlipCenterService } from './slip-center.service';
 import { PickCenterService } from './pick-center.service';
-import { SportsQueueJobType } from '../../sports/interfaces/sports-queue.interface';
-import { SportsQueueService } from '../../sports/services/sports-queue.service';
 import { PredictionSourceRevisionChangedError } from './prediction-data.service';
 import { BackgroundWorkLimiterService } from '../../common/background-work/background-work-limiter.service';
 
@@ -30,7 +31,6 @@ export class PredictionQueueWorkerService
   implements OnModuleInit, OnModuleDestroy
 {
   private readonly logger = new Logger(PredictionQueueWorkerService.name);
-  private readonly sourceTriggerWorkerId = `prediction-source-trigger:${process.env.HOSTNAME ?? 'node'}`;
   private workerTimer?: ReturnType<typeof setInterval>;
   private syncTimer?: ReturnType<typeof setInterval>;
   private productTimer?: ReturnType<typeof setInterval>;
@@ -53,7 +53,6 @@ export class PredictionQueueWorkerService
     private readonly curatedPredictionService: CuratedPredictionService,
     private readonly slipCenterService: SlipCenterService,
     private readonly pickCenterService: PickCenterService,
-    private readonly sportsQueue: SportsQueueService,
     private readonly backgroundWork: BackgroundWorkLimiterService,
   ) {}
 
@@ -76,8 +75,8 @@ export class PredictionQueueWorkerService
     this.systemMonitor.reportModuleHealth('predictions-engine', 'HEALTHY', {
       source: 'worker-lifecycle',
       message:
-        'Prediction worker is starting immediately and will process eligible pre-match Sports fixtures independently of Odds availability.',
-      details: { enabled: true, readinessGate: 'PREMATCH_SPORTS_FIXTURE' },
+        'Prediction worker is starting immediately; it will execute a fixture once at T-72 only after its matching Grivit T-80 snapshot is committed.',
+      details: { enabled: true, readinessGate: 'T72_WITH_COMMITTED_T80_ODDS' },
     });
     this.start();
   }
@@ -102,7 +101,7 @@ export class PredictionQueueWorkerService
       message: '2xPredict market prediction worker started.',
       metadata: {
         modelVersion: PREDICTION_ENGINE_CONFIG.modelVersion,
-        timingGate: 'PREMATCH_SPORTS_FIXTURE',
+        timingGate: 'T72_WITH_COMMITTED_T80_ODDS',
         workerIntervalMs: PREDICTION_ENGINE_CONFIG.queue.workerIntervalMs,
         queueSyncIntervalMs: PREDICTION_ENGINE_CONFIG.queue.syncIntervalMs,
       },
@@ -219,7 +218,7 @@ export class PredictionQueueWorkerService
         failed = true;
         this.monitor.recordOperationFailure(
           'prediction-worker',
-          'Prediction queue item failed during generation or independent Sports/Odds source-change handoff.',
+          'Prediction queue item failed during generation or canonical Sports/Odds revision reconciliation.',
           { eventId: outcome.eventId },
         );
       }
@@ -492,14 +491,11 @@ export class PredictionQueueWorkerService
     eventId?: string;
     failed?: boolean;
   }> {
-    // Sports/Odds source changes are consumed before normal prediction work.
-    // The source trigger only mutates the durable prediction queue; the normal
-    // worker path below then claims and calculates the refreshed fixture.
-    const sourceTrigger = await this.processOneSourceChangeTrigger();
-    if (sourceTrigger.failed) return sourceTrigger;
-
+    // PredictionQueueService owns the durable T-72 schedule and reconciles
+    // current canonical Sports revisions during its bounded sync pass.
+    // No shared Sports queue or cross-module trigger job is required.
     const job = await this.queue.claimNext();
-    if (!job) return sourceTrigger;
+    if (!job) return { processed: false };
 
     const eventId = String(job.eventId);
     const lockToken = job.lockToken;
@@ -536,9 +532,7 @@ export class PredictionQueueWorkerService
 
     try {
       if (leaseLost) return { processed: false, eventId };
-      const predictionResult = await this.engine.generateForFixture(eventId, {
-        forceRecalculation: job.forceRecalculation === true,
-      });
+      const predictionResult = await this.engine.generateForFixture(eventId);
       const processedRevisionValue = Number(
         (predictionResult as { fixtureSourceRevision?: unknown } | null)?.fixtureSourceRevision,
       );
@@ -556,6 +550,13 @@ export class PredictionQueueWorkerService
         Date.now() - startedAt,
         processedFixtureSourceRevision,
         processedSourceRevisionFingerprint || undefined,
+        {
+          alreadyGenerated: (predictionResult as { alreadyGenerated?: unknown } | null)?.alreadyGenerated === true,
+          runId: String((predictionResult as { runId?: unknown } | null)?.runId ?? '') || undefined,
+          oddsCheckpointId: String((predictionResult as { oddsCheckpointId?: unknown } | null)?.oddsCheckpointId ?? '') || undefined,
+          oddsCheckpointAt: (predictionResult as { oddsCheckpointAt?: Date } | null)?.oddsCheckpointAt,
+          generatedAt: (predictionResult as { generatedAt?: Date } | null)?.generatedAt,
+        },
       );
       if (!completed) {
         this.logger.warn(
@@ -568,6 +569,24 @@ export class PredictionQueueWorkerService
     } catch (error) {
       const message = this.errorMessage(error);
       const durationMs = Date.now() - startedAt;
+      if (error instanceof PredictionOddsCheckpointNotReadyError) {
+        const deferred = await this.queue.deferForOddsCheckpoint(job, message);
+        if (deferred) {
+          queueTransitionCommitted = true;
+          this.systemMonitor.reportActivity({
+            module: 'predictions-engine',
+            source: 'queue-worker',
+            operation: 'defer-until-t80-checkpoint',
+            status: 'INFO',
+            message: `Prediction for ${eventId} was deferred because its Grivit T-80 checkpoint is not yet committed.`,
+            occurredAt: new Date(),
+            durationMs,
+            referenceKey: eventId,
+          });
+        }
+        return { processed: false, eventId, failed: !deferred };
+      }
+
       if (error instanceof PredictionSourceRevisionChangedError) {
         // complete() compares the claimed revision with the live Sports
         // revision and atomically returns the row to PENDING when they differ.
@@ -658,53 +677,6 @@ export class PredictionQueueWorkerService
     }
   }
 
-  private async processOneSourceChangeTrigger(): Promise<{
-    processed: boolean;
-    eventId?: string;
-    failed?: boolean;
-  }> {
-    const workerId = `${this.sourceTriggerWorkerId}:${randomUUID()}`;
-    const trigger = await this.sportsQueue.claimNext(
-      workerId,
-      120_000,
-      SportsQueueJobType.PREDICTION_ENGINE_RECALCULATION,
-    );
-    if (!trigger) return { processed: false };
-
-    const fixtureId = String(trigger.scope.fixtureId ?? '').trim();
-    const heartbeat = setInterval(() => {
-      void this.sportsQueue.markHeartbeat(trigger.jobKey, workerId, 120_000)
-        .then((renewed) => {
-          if (!renewed) {
-            this.logger.warn(`Prediction source-change lease ${trigger.jobKey} is no longer owned by this worker.`);
-          }
-        })
-        .catch((error: unknown) => {
-          this.logger.warn(`Prediction source-change heartbeat failed: ${this.errorMessage(error)}`);
-        });
-    }, 30_000);
-    (heartbeat as unknown as { unref?: () => void }).unref?.();
-
-    try {
-      if (!fixtureId) throw new Error('Prediction recalculation trigger is missing fixtureId.');
-      await this.queue.requestFixtureRefresh(fixtureId, trigger.triggerEventId);
-      const completed = await this.sportsQueue.markCompleted(trigger.jobKey, workerId);
-      if (!completed) {
-        this.logger.warn(`Prediction source-change job ${trigger.jobKey} lost its processing lease before completion.`);
-        return { processed: false, eventId: fixtureId, failed: true };
-      }
-      return { processed: true, eventId: fixtureId };
-    } catch (error) {
-      const outcome = await this.sportsQueue.markFailed(trigger, workerId, error);
-      this.logger.warn(
-        `Prediction source-change job ${trigger.jobKey} failed and was ${outcome.toLowerCase()}: ${this.errorMessage(error)}`,
-      );
-      return { processed: false, eventId: fixtureId || undefined, failed: true };
-    } finally {
-      clearInterval(heartbeat);
-    }
-  }
-
   private async syncQueueSafely(): Promise<void> {
     if (this.syncBusy || !this.started || !PREDICTION_ENGINE_CONFIG.enabled)
       return;
@@ -751,5 +723,7 @@ export class PredictionQueueWorkerService
     return error instanceof Error ? error.message : String(error);
   }
 }
+
+
 
 

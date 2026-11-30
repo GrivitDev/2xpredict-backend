@@ -13,6 +13,7 @@ import { isSportsFixtureFinished } from '../utils/fixture-lifecycle.util';
 import { BetLabLegStatus } from '../../bet-lab/enums/bet-lab-leg-status.enum';
 import { BetLabTicketStatus } from '../../bet-lab/enums/bet-lab-ticket-status.enum';
 import { BetLabSettlementOutcome } from '../../bet-lab/enums/bet-lab-settlement-outcome.enum';
+import { calculateBetLabTicketPayout } from '../../bet-lab/utils/bet-lab-settlement-payout.util';
 import { BetLabSettlementAdapterService } from '../../bet-lab/services/bet-lab-settlement-adapter.service';
 import {
   SettlementEventFacts,
@@ -297,8 +298,8 @@ export class BetLabSettlementService {
         continue;
       }
 
-      const payout = this.calculateTicketReturn(Number(ticket.stake), legs);
-      const status = this.calculateTicketStatus(Number(ticket.stake), payout.grossReturn, legs);
+      const payout = calculateBetLabTicketPayout(Number(ticket.stake), legs);
+      const status = payout.status;
       const ticketSettlementId = `SETTLEMENT:${settlementId}:${ticketId}`.slice(0, 159);
       const resolvedLegs = legs.map((item) => ({
         legId: this.asString(item.legId),
@@ -577,8 +578,8 @@ export class BetLabSettlementService {
       };
     }
 
-    const payout = this.calculateTicketReturn(Number(ticket.stake), ticket.legs);
-    const status = this.calculateTicketStatus(Number(ticket.stake), payout.grossReturn, ticket.legs);
+    const payout = calculateBetLabTicketPayout(Number(ticket.stake), ticket.legs);
+    const status = payout.status;
     const settlementId = `MANUAL:${ticketId}:${legId}`.slice(0, 159);
     const resolvedLegs = ticket.legs.map((item) => ({
       legId: this.asString(item.legId),
@@ -699,109 +700,6 @@ export class BetLabSettlementService {
     ].includes(status);
   }
 
-  private calculateTicketReturn(
-    stake: number,
-    legs: BetLabSettlementLeg[],
-  ): { grossReturn: number; partialOutcomes: number } {
-    let multiplier = 1;
-    let partialOutcomes = 0;
-    for (const leg of legs) {
-      const odds = Number(leg.decimalOdds);
-      switch (leg.status) {
-        case BetLabLegStatus.WON:
-          multiplier *= odds;
-          break;
-        case BetLabLegStatus.VOID:
-        case BetLabLegStatus.PUSH:
-          multiplier *= 1;
-          break;
-        case BetLabLegStatus.HALF_WON:
-          multiplier *= (odds + 1) / 2;
-          partialOutcomes += 1;
-          break;
-        case BetLabLegStatus.HALF_LOST:
-          multiplier *= 0.5;
-          partialOutcomes += 1;
-          break;
-        case BetLabLegStatus.LOST:
-          return { grossReturn: 0, partialOutcomes };
-        default:
-          throw new Error(
-            `Cannot calculate accumulator return with unresolved leg status ${this.asString(leg.status)}`,
-          );
-      }
-      if (!Number.isFinite(multiplier) || multiplier < 0)
-        throw new Error('Calculated ticket return is invalid.');
-    }
-    // Correlated selections were priced together when the ticket was created.
-    // Apply each relationship adjustment once, but only while every selection
-    // in that group is a full win. A push/void removes that leg and restores the
-    // remaining selections to their individual quoted prices.
-    const pricingGroups = new Map<
-      string,
-      { legs: BetLabSettlementLeg[]; adjustment?: number }
-    >();
-    for (const leg of legs) {
-      const group = String(leg.fixturePricingGroup ?? '').toUpperCase();
-      const eventId = this.asString(leg.eventId);
-      if (!eventId || !['MATCH', 'SCORE', 'SHOTS'].includes(group)) continue;
-      const key = `${eventId}:${group}`;
-      const entry = pricingGroups.get(key) ?? { legs: [] };
-      entry.legs.push(leg);
-      const adjustment = Number(leg.fixturePricingAdjustment);
-      if (Number.isFinite(adjustment) && adjustment > 0) {
-        entry.adjustment = adjustment;
-      }
-      pricingGroups.set(key, entry);
-    }
-    for (const entry of pricingGroups.values()) {
-      if (
-        entry.adjustment !== undefined &&
-        entry.legs.length > 1 &&
-        entry.legs.every((leg) => leg.status === BetLabLegStatus.WON)
-      ) {
-        multiplier *= entry.adjustment;
-      }
-    }
-
-    const grossReturn = Math.round(stake * multiplier);
-    if (!Number.isSafeInteger(grossReturn) || grossReturn < 0)
-      throw new Error(
-        'Calculated ticket return is outside the safe virtual-point range.',
-      );
-    return { grossReturn, partialOutcomes };
-  }
-
-  private calculateTicketStatus(
-    stake: number,
-    grossReturn: number,
-    legs: BetLabSettlementLeg[],
-  ):
-    | BetLabTicketStatus.WON
-    | BetLabTicketStatus.LOST
-    | BetLabTicketStatus.VOID
-    | BetLabTicketStatus.PUSH
-    | BetLabTicketStatus.PARTIALLY_WON
-    | BetLabTicketStatus.PARTIALLY_LOST {
-    const statuses = legs.map((leg) => leg.status);
-    if (statuses.every((status) => status === BetLabLegStatus.VOID))
-      return BetLabTicketStatus.VOID;
-    if (statuses.every((status) => status === BetLabLegStatus.PUSH))
-      return BetLabTicketStatus.PUSH;
-    if (grossReturn === 0) return BetLabTicketStatus.LOST;
-    if (grossReturn < stake) return BetLabTicketStatus.PARTIALLY_LOST;
-    if (grossReturn === stake) return BetLabTicketStatus.PUSH;
-    if (
-      statuses.some(
-        (status) =>
-          status === BetLabLegStatus.HALF_WON ||
-          status === BetLabLegStatus.HALF_LOST,
-      )
-    )
-      return BetLabTicketStatus.PARTIALLY_WON;
-    return BetLabTicketStatus.WON;
-  }
-
   private toBetLabLegStatus(outcome: SettlementOutcome): BetLabLegStatus {
     switch (outcome) {
       case SettlementOutcome.WON:
@@ -890,6 +788,7 @@ export class BetLabSettlementService {
     return error instanceof Error ? error.message : this.asString(error);
   }
 }
+
 
 
 

@@ -8,3 +8,4 @@ export function roundDecimal(value: number, decimalPlaces = 4): number {
   const scale = 10 ** decimalPlaces;
   return Math.round((value + Number.EPSILON) * scale) / scale;
 }
+

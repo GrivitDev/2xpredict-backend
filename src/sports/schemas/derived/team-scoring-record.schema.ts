@@ -40,11 +40,21 @@ export class SportsTeamScoringRecordModel implements SportsTeamScoringRecord {
   @Prop({ required: true, type: Number, min: 0 })
   failedToScore!: number;
 
+  @Prop({ type: Object, default: {} })
+  metrics?: Record<string, unknown>;
+
   @Prop({ required: true, type: Date, index: true })
   computedAt!: Date;
 
   @Prop({ required: true, type: Number, min: 0, index: true })
   sourceRevision!: number;
+
+  /** Fixture-level revision receipts make incremental updates idempotent. */
+  @Prop({ type: Object, default: {} })
+  appliedRevisions?: Record<string, { sourceRevision: number; sourceHash: string; contribution?: unknown }>;
+
+  @Prop({ required: true, type: Number, min: 0, default: 0 })
+  aggregateRevision?: number;
 
   createdAt!: Date;
   updatedAt!: Date;
@@ -52,4 +62,6 @@ export class SportsTeamScoringRecordModel implements SportsTeamScoringRecord {
 
 export const SportsTeamScoringRecordSchema = SchemaFactory.createForClass(SportsTeamScoringRecordModel);
 SportsTeamScoringRecordSchema.index({ teamId: 1, competitionId: 1, seasonId: 1 }, { unique: true });
+
+
 

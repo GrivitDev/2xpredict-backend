@@ -97,3 +97,5 @@ describe('ExpectedGoalsService baseline coverage', () => {
     expect(result.awaySamples).toBeGreaterThanOrEqual(2);
   });
 });
+
+

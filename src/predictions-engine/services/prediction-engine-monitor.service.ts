@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { AdminGateway } from '../../realtime/admin.gateway';
 import { SystemMonitorService } from '../../system-monitor/system-monitor.service';
+import { AdminMonitorSnapshotCache, resolveAdminMonitorSnapshotTtlMs } from '../../system-monitor/admin-monitor-snapshot-cache.util';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 
@@ -14,7 +15,7 @@ import { PredictionEngineEvent } from '../schemas/prediction-engine-event.schema
 import { PredictionEngineState } from '../schemas/prediction-engine-state.schema';
 import { MarketCalibration } from '../schemas/market-calibration.schema';
 import { SportsDomainReadService } from '../../sports/services/sports-domain-read.service';
-import { SportsDataChangeEventService } from '../../sports/services/sports-data-change-event.service';
+import { SportsCanonicalRevisionService } from '../../sports/services/sports-canonical-revision.service';
 import type { SportsFixtureRecord } from '../../sports/interfaces/sports-domain.interface';
 import { OddsReadService } from '../../odds/services/odds-read.service';
 import { PredictionEventLevel } from '../enums/prediction-event-level.enum';
@@ -74,6 +75,9 @@ export interface RecordEngineEventInput {
 @Injectable()
 export class PredictionEngineMonitorService implements OnModuleInit {
   private readonly logger = new Logger(PredictionEngineMonitorService.name);
+  private readonly dashboardCache = new AdminMonitorSnapshotCache<PredictionEngineDashboard>(
+    resolveAdminMonitorSnapshotTtlMs(),
+  );
   private readonly operationRuntime = new Map<string, MutableOperationRuntime>();
   private readonly operationStaleAfterMs: Record<string, number> = {
     'queue-sync': PREDICTION_ENGINE_CONFIG.queue.syncIntervalMs * 3,
@@ -102,7 +106,7 @@ export class PredictionEngineMonitorService implements OnModuleInit {
     @InjectModel(PredictionEngineState.name)
     private readonly stateModel: Model<PredictionEngineState>,
     private readonly sportsRead: SportsDomainReadService,
-    private readonly sportsRevisions: SportsDataChangeEventService,
+    private readonly sportsRevisions: SportsCanonicalRevisionService,
     private readonly oddsRead: OddsReadService,
     @InjectModel(MarketCalibration.name)
     private readonly calibrationModel: Model<MarketCalibration>,
@@ -260,6 +264,10 @@ export class PredictionEngineMonitorService implements OnModuleInit {
       minimumConfidence: Number(
         summary.minimumConfidence ??
           PREDICTION_ENGINE_CONFIG.curatedPredictions.minimumConfidence,
+      ),
+      minimumEvidenceConfidence: Number(
+        summary.minimumEvidenceConfidence ??
+          PREDICTION_ENGINE_CONFIG.curatedPredictions.minimumEvidenceConfidence,
       ),
       minimumDataQuality: Number(
         summary.minimumDataQuality ??
@@ -781,9 +789,12 @@ export class PredictionEngineMonitorService implements OnModuleInit {
     return { operations, alerts };
   }
 
-  async dashboard(): Promise<PredictionEngineDashboard> {
+  async dashboard(forceRefresh = false): Promise<PredictionEngineDashboard> {
     try {
-      return await this.buildDashboard();
+      return await this.dashboardCache.getOrRefresh(
+        () => this.buildDashboard(),
+        forceRefresh,
+      );
     } catch (error) {
       this.systemMonitor.reportMonitorSnapshot('predictions-engine', {
         status: 'FAILED',
@@ -1701,6 +1712,8 @@ export class PredictionEngineMonitorService implements OnModuleInit {
             PREDICTION_ENGINE_CONFIG.curatedPredictions.minimumProbability,
           minimumConfidence:
             PREDICTION_ENGINE_CONFIG.curatedPredictions.minimumConfidence,
+          minimumEvidenceConfidence:
+            PREDICTION_ENGINE_CONFIG.curatedPredictions.minimumEvidenceConfidence,
           minimumDataQuality:
             PREDICTION_ENGINE_CONFIG.curatedPredictions.minimumDataQuality,
           minimumSafetyScore:
@@ -2821,8 +2834,12 @@ export class PredictionEngineMonitorService implements OnModuleInit {
         },
         range: { from, to, leagueId: leagueId || null },
         horizons: {
-          predictionHours: PREDICTION_ENGINE_CONFIG.queue.forwardWindowHours,
-          oddsHours: ODDS_CONFIG.pricingLookaheadHours,
+          predictionHours: PREDICTION_ENGINE_CONFIG.queue.predictionCheckpointHoursBeforeKickoff,
+          predictionCheckpointHoursBeforeKickoff: PREDICTION_ENGINE_CONFIG.queue.predictionCheckpointHoursBeforeKickoff,
+          predictionDiscoveryHours: PREDICTION_ENGINE_CONFIG.queue.forwardWindowHours,
+          oddsHours: ODDS_CONFIG.pricingCheckpointHoursBeforeKickoff,
+          oddsCheckpointHoursBeforeKickoff: ODDS_CONFIG.pricingCheckpointHoursBeforeKickoff,
+          oddsDiscoveryHours: ODDS_CONFIG.pricingLookaheadHours,
         },
         pagination: {
           pageSize,
@@ -3002,8 +3019,8 @@ export class PredictionEngineMonitorService implements OnModuleInit {
         fixtureStatus: fixture.status,
         homeTeamId,
         awayTeamId,
-        predictionHorizonHours: PREDICTION_ENGINE_CONFIG.queue.forwardWindowHours,
-        oddsHorizonHours: ODDS_CONFIG.pricingLookaheadHours,
+        predictionHorizonHours: PREDICTION_ENGINE_CONFIG.queue.predictionCheckpointHoursBeforeKickoff,
+        oddsHorizonHours: ODDS_CONFIG.pricingCheckpointHoursBeforeKickoff,
         predictionModelVersion: PREDICTION_ENGINE_CONFIG.modelVersion,
         oddsModelVersion: ODDS_CONFIG.modelVersion,
         maximumDecimalOdds: ODDS_CONFIG.maximumDecimalOdds,
@@ -3167,8 +3184,12 @@ export class PredictionEngineMonitorService implements OnModuleInit {
       },
       range: { from, to, leagueId: leagueId || null },
       horizons: {
-        predictionHours: PREDICTION_ENGINE_CONFIG.queue.forwardWindowHours,
-        oddsHours: ODDS_CONFIG.pricingLookaheadHours,
+        predictionHours: PREDICTION_ENGINE_CONFIG.queue.predictionCheckpointHoursBeforeKickoff,
+        predictionCheckpointHoursBeforeKickoff: PREDICTION_ENGINE_CONFIG.queue.predictionCheckpointHoursBeforeKickoff,
+        predictionDiscoveryHours: PREDICTION_ENGINE_CONFIG.queue.forwardWindowHours,
+        oddsHours: ODDS_CONFIG.pricingCheckpointHoursBeforeKickoff,
+        oddsCheckpointHoursBeforeKickoff: ODDS_CONFIG.pricingCheckpointHoursBeforeKickoff,
+        oddsDiscoveryHours: ODDS_CONFIG.pricingLookaheadHours,
       },
       pagination: {
         pageSize,
@@ -3202,4 +3223,6 @@ export class PredictionEngineMonitorService implements OnModuleInit {
     return error instanceof Error ? error.message : String(error);
   }
 }
+
+
 

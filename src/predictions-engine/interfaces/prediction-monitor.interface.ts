@@ -102,6 +102,7 @@ export interface PredictionEngineDashboard {
       durationMs?: number;
       minimumProbability?: number;
       minimumConfidence?: number;
+      minimumEvidenceConfidence?: number;
       minimumDataQuality?: number;
       minimumSafetyScore?: number;
       error?: string;
@@ -233,4 +234,6 @@ export interface PredictionEngineDashboard {
   }>;
   recentEvents: Array<Record<string, unknown>>;
 }
+
+
 

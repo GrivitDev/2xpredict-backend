@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   Injectable,
   Logger,
@@ -6,18 +6,16 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { AdminGateway } from '../../realtime/admin.gateway';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model } from 'mongoose';
 import { BackgroundWorkLimiterService } from '../../common/background-work/background-work-limiter.service';
 import { SportsDomainReadService } from '../../sports/services/sports-domain-read.service';
-import { SportsQueueJobType } from '../../sports/interfaces/sports-queue.interface';
 import type { SportsFixtureRecord } from '../../sports/interfaces/sports-domain.interface';
-import { SportsQueueService } from '../../sports/services/sports-queue.service';
-import type { ClaimedSportsQueueJob } from '../../sports/services/sports-queue.service';
-import { ODDS_CONFIG } from '../config/odds.config';
+import { getGrivitCheckpointAt, getGrivitCheckpointSchedule, ODDS_CONFIG } from '../config/odds.config';
 import { OddsService } from './odds.service';
+import { FixtureOddsCheckpoint } from '../schemas/fixture-odds-checkpoint.schema';
 
 const QUEUE_POLL_MS = 3_000;
-const QUEUE_LEASE_MS = 10 * 60_000;
-const QUEUE_HEARTBEAT_MS = 60_000;
 
 type FixturePricingOutcome =
   | { status: 'PRICED'; priceCount: number }
@@ -37,6 +35,7 @@ class RetryableOddsPricingOutputError extends Error {
 @Injectable()
 export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(OddsWorkerService.name);
+  private readonly workerId = `odds-checkpoint-${randomUUID()}`;
   private timer?: ReturnType<typeof setInterval>;
   private cleanupTimer?: ReturnType<typeof setInterval>;
   private queueTimer?: ReturnType<typeof setInterval>;
@@ -105,13 +104,13 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
   private lastRetentionPages = 0;
   private lastCompletedRetentionCount = 0;
 
-  private readonly workerId = `odds-queue:${process.env.HOSTNAME ?? 'node'}:${randomUUID()}`;
 
   constructor(
     private readonly sportsRead: SportsDomainReadService,
     private readonly oddsService: OddsService,
     private readonly adminGateway: AdminGateway,
-    private readonly queue: SportsQueueService,
+    @InjectModel(FixtureOddsCheckpoint.name)
+    private readonly checkpointModel: Model<FixtureOddsCheckpoint>,
     private readonly backgroundWork: BackgroundWorkLimiterService,
   ) {}
 
@@ -128,7 +127,7 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
 
     this.adminGateway.setModuleOperationalStatus(
       'odds', 'STARTING',
-      `Grivit is pricing upcoming Sports fixtures within the next ${ODDS_CONFIG.pricingLookaheadHours / 24} days and consuming eligible source-change jobs.`,
+      `Grivit is scheduling one immutable pricing snapshot at T-${ODDS_CONFIG.pricingCheckpointHoursBeforeKickoff} hours and consuming due checkpoint jobs.`,
     );
 
     void this.runSafely();
@@ -160,7 +159,7 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
       busy: this.busy,
       cleanupBusy: this.cleanupBusy,
       queueBusy: this.queueBusy,
-      sourceChangeQueue: {
+      pricingCheckpointQueue: {
         passes: this.queuePasses,
         jobsClaimed: this.queueJobsClaimed,
         jobsCompleted: this.queueJobsCompleted,
@@ -198,6 +197,7 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
         completedPages: this.inventorySweepPages,
         visitedFixtures: this.inventorySweepFixtures,
         successfullyPricedFixtures: this.inventorySweepSucceeded,
+        checkpointJobsScheduled: this.inventorySweepSucceeded,
         failedFixtures: this.inventorySweepFailed,
         fixturesWithNoPriceOutput: this.inventorySweepNoPriceCount,
         fixturesPerMinute: this.inventorySweepStartedAt
@@ -210,6 +210,7 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
         lastPages: this.lastInventorySweepPages,
         lastFixtures: this.lastInventorySweepFixtures,
         lastSuccessfullyPricedFixtures: this.lastInventorySweepSucceeded,
+        lastCheckpointJobsScheduled: this.lastInventorySweepSucceeded,
         lastFailedFixtures: this.lastInventorySweepFailed,
         lastFixturesWithNoPriceOutput: this.lastInventorySweepNoPriceCount,
         lastSuccessfulAt: this.lastSuccessfulInventorySweepAt ?? null,
@@ -229,7 +230,9 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
       configuredBatchSize: ODDS_CONFIG.workerBatchSize,
       configuredConcurrency: ODDS_CONFIG.workerConcurrency,
       configuredLookaheadHours: ODDS_CONFIG.pricingLookaheadHours,
-      configuredScanScope: 'UPCOMING_NEXT_7_DAYS',
+      configuredScanScope: 'T_MINUS_80_CHECKPOINT_DISCOVERY',
+      configuredDiscoveryIntervalMs: ODDS_CONFIG.workerIntervalMs,
+      configuredCheckpointHoursBeforeKickoff: ODDS_CONFIG.pricingCheckpointHoursBeforeKickoff,
       configuredCleanupIntervalMs: ODDS_CONFIG.cleanupIntervalMs,
       configuredRetentionGraceMonths: ODDS_CONFIG.seasonRetentionGraceMonths,
       queueWorkerId: this.workerId,
@@ -282,20 +285,50 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  /** Queue telemetry is intentionally read-only and scoped to Odds-owned pricing jobs. */
+  /** Read-only telemetry for the Odds-owned durable Grivit checkpoint queue. */
   async getQueueMonitorStatus(): Promise<Record<string, unknown>> {
     try {
+      const now = new Date();
+      const [rows, duePendingCount, oldestDue, staleProcessingCount, failedCount] = await Promise.all([
+        this.checkpointModel.aggregate([
+          { $group: { _id: '$status', count: { $sum: 1 } } },
+        ]).exec(),
+        this.checkpointModel.countDocuments({
+          status: { $in: ['PENDING', 'FAILED'] },
+          checkpointAt: { $lte: now },
+          expectedKickoffAt: { $gt: now },
+        }).exec(),
+        this.checkpointModel.findOne({
+          status: { $in: ['PENDING', 'FAILED'] },
+          checkpointAt: { $lte: now },
+          expectedKickoffAt: { $gt: now },
+        }).sort({ checkpointAt: 1 }).select('checkpointAt').lean().exec(),
+        this.checkpointModel.countDocuments({
+          status: 'PRICING',
+          $or: [{ leaseExpiresAt: { $lte: now } }, { leaseExpiresAt: { $exists: false } }],
+        }).exec(),
+        this.checkpointModel.countDocuments({ status: 'FAILED' }).exec(),
+      ]);
+      const counts: Record<string, number> = { PENDING: 0, PRICING: 0, COMPLETE: 0, FAILED: 0 };
+      for (const row of rows as Array<{ _id: string; count: number }>) {
+        counts[String(row._id)] = Number(row.count ?? 0);
+      }
       return {
         available: true,
-        type: SportsQueueJobType.ODDS_PRICING_RECALCULATION,
-        ...(await this.queue.getTypeOperationalSummary(
-          SportsQueueJobType.ODDS_PRICING_RECALCULATION,
-        )),
+        owner: 'ODDS',
+        type: 'GRIVIT_T80_CHECKPOINT',
+        counts,
+        duePendingCount,
+        oldestDuePendingAt: oldestDue?.checkpointAt ?? null,
+        staleProcessingCount,
+        quarantinedCount: 0,
+        failedCount,
       };
     } catch (error) {
       return {
         available: false,
-        type: SportsQueueJobType.ODDS_PRICING_RECALCULATION,
+        owner: 'ODDS',
+        type: 'GRIVIT_T80_CHECKPOINT',
         error: this.errorMessage(error).slice(0, 300),
       };
     }
@@ -349,7 +382,12 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
     this.inventorySweepNoPriceCount = 0;
   }
 
-  /** One page per pass; repeated passes cover upcoming fixtures within the seven-day window. */
+  /** One page per pass; repeated six-hour passes cover the fourteen-day discovery window. */
+  /**
+   * Bounded recovery discovery. This scan only parks T-80 jobs in the durable
+   * queue; it never calculates prices. Sports checkpoint events remain the
+   * primary producer, while this pass recovers fixtures already in storage.
+   */
   private async runSafely(): Promise<void> {
     if (this.stopping || !ODDS_CONFIG.enabled || this.busy) return;
     this.busy = true;
@@ -357,8 +395,6 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
     this.lastCycleStartedAt = new Date(startedAt);
 
     if (this.inventoryBackfillRequested) {
-      // Restart from the first keyset page using a new stable time window.
-      // Existing prices are upserted idempotently by OddsService.
       this.cursor = undefined;
       this.inventorySweepStartedAt = undefined;
       this.inventoryWindowFrom = undefined;
@@ -374,14 +410,11 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
     }
 
     this.beginInventorySweep(new Date(startedAt));
-
     let releasePermit: (() => void) | undefined;
     try {
-      releasePermit = await this.backgroundWork.acquire('odds:inventory');
+      releasePermit = await this.backgroundWork.acquire('odds:checkpoint-discovery');
       if (this.stopping) return;
 
-      // A stable window prevents a moving `now` boundary from changing the
-      // keyset result set while a multi-page inventory sweep is in progress.
       const windowFrom = this.inventoryWindowFrom ?? new Date(startedAt);
       const windowTo = this.inventoryWindowTo ?? new Date(
         windowFrom.getTime() + ODDS_CONFIG.pricingLookaheadHours * 60 * 60_000,
@@ -393,19 +426,18 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
         cursor: this.cursor,
         sortOrder: 'ASC',
       });
+
       if (!result.items.length && this.cursor) {
-        // An empty page after a cursor means the previous cursor-based sweep
-        // reached its end. Close its metrics before restarting at the first page.
         this.completeInventorySweep(new Date());
         this.cursor = undefined;
         this.beginInventorySweep(new Date());
-        const restartedWindowFrom = this.inventoryWindowFrom ?? new Date();
-        const restartedWindowTo = this.inventoryWindowTo ?? new Date(
-          restartedWindowFrom.getTime() + ODDS_CONFIG.pricingLookaheadHours * 60 * 60_000,
+        const restartedFrom = this.inventoryWindowFrom ?? new Date();
+        const restartedTo = this.inventoryWindowTo ?? new Date(
+          restartedFrom.getTime() + ODDS_CONFIG.pricingLookaheadHours * 60 * 60_000,
         );
         result = await this.sportsRead.getFixtures({
-          from: restartedWindowFrom,
-          to: restartedWindowTo,
+          from: restartedFrom,
+          to: restartedTo,
           limit: ODDS_CONFIG.workerBatchSize,
           sortOrder: 'ASC',
         });
@@ -413,93 +445,57 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
 
       const fixtures = result.items;
       this.lastBatchSize = fixtures.length;
-      let refreshed = 0;
+      let scheduled = 0;
+      let skipped = 0;
       let failed = 0;
-      let noPriceCount = 0;
-      const successfullyRefreshedFixtures: SportsFixtureRecord[] = [];
-      let interrupted = false;
-      for (let offset = 0; offset < fixtures.length; offset += ODDS_CONFIG.workerConcurrency) {
-        if (this.stopping) {
-          interrupted = true;
-          break;
+      for (const fixture of fixtures) {
+        if (this.stopping) break;
+        if (!this.isWithinPricingWindow(fixture) || !this.isCheckpointableFixture(fixture)) {
+          skipped += 1;
+          continue;
         }
-        const batch = fixtures.slice(offset, offset + ODDS_CONFIG.workerConcurrency);
-        const outcomes = await Promise.all(batch.map(async (fixture) => {
-          // A long page may span several minutes. Recheck each kickoff just
-          // before pricing so a fixture that has since started is not repriced.
-          if (!this.isWithinPricingWindow(fixture)) {
-            return { fixture, success: false, skipped: true };
-          }
-          try {
-            const outcome = await this.refreshFixtureWithOutcome(fixture);
-            if (outcome.status === 'PRICED') {
-              return { fixture, success: true, skipped: false, noPrice: false };
-            }
-            if (outcome.status === 'UNPRICEABLE') {
-              return { fixture, success: false, skipped: true, noPrice: false };
-            }
-            this.logger.warn(
-              `Grivit pricing produced zero price rows for eligible fixture ${fixture.id}; it will be retried on a later inventory sweep.`,
-            );
-            return { fixture, success: false, skipped: false, noPrice: true };
-          } catch (error) {
-            this.logger.warn(`Grivit pricing failed for fixture ${fixture.id}: ${this.errorMessage(error)}`);
-            return { fixture, success: false, skipped: false, noPrice: false };
-          }
-        }));
-        const succeeded = outcomes.filter((item) => item.success);
-        successfullyRefreshedFixtures.push(...succeeded.map((item) => item.fixture));
-        refreshed += succeeded.length;
-        noPriceCount += outcomes.filter((item) => item.noPrice).length;
-        failed += outcomes.filter((item) => !item.success && !item.skipped && !item.noPrice).length;
+        try {
+          const created = await this.enqueueCheckpointJob(fixture);
+          if (created) scheduled += 1;
+        } catch (error) {
+          failed += 1;
+          this.logger.warn(`Could not schedule Grivit T-80 checkpoint for fixture ${fixture.id}: ${this.errorMessage(error)}`);
+        }
       }
-
-      // Do not advance the keyset cursor for an interrupted page. The page is
-      // safely revisited after restart instead of being counted as completed.
-      if (interrupted || this.stopping) return;
-
-      // This also covers the initial upcoming-fixture Odds backfill. A prediction
-      // trigger is coalesced by the latest persisted Grivit price timestamp, so
-      // an unchanged rolling scan cannot create duplicate work every cycle.
-      const predictionTriggers = await this.enqueuePredictionRecalculations(successfullyRefreshedFixtures);
-      if (predictionTriggers > 0) {
-        this.logger.log(`Grivit refresh released ${predictionTriggers} prediction recalculation trigger(s).`);
-      }
+      if (this.stopping) return;
 
       this.inventorySweepPages += 1;
       this.inventorySweepFixtures += fixtures.length;
-      const failedTotal = failed + noPriceCount;
-      this.inventorySweepSucceeded += refreshed;
-      this.inventorySweepFailed += failedTotal;
-      this.inventorySweepNoPriceCount += noPriceCount;
+      this.inventorySweepSucceeded += scheduled;
+      this.inventorySweepFailed += failed;
       this.cursor = result.nextCursor;
       if (!result.nextCursor) this.completeInventorySweep(new Date());
-      this.lastRefreshedCount = refreshed;
-      this.lastFailedCount = failedTotal;
-      this.lastNoPriceCount = noPriceCount;
+
+      this.lastRefreshedCount = scheduled;
+      this.lastFailedCount = failed;
+      this.lastNoPriceCount = 0;
       this.cyclesCompleted += 1;
       this.consecutiveCycleFailures = 0;
-      if (failedTotal > 0) {
-        this.consecutivePartialFailureCycles += 1;
-        this.lastCycleError = `${failedTotal} fixture(s) were not priced (${noPriceCount} returned zero price rows; ${failed} raised calculation errors); the full scan will revisit them.`;
-      } else {
-        this.consecutivePartialFailureCycles = 0;
-        this.lastCycleError = undefined;
-        this.lastSuccessfulCycleAt = new Date();
-      }
+      this.consecutivePartialFailureCycles = failed > 0
+        ? this.consecutivePartialFailureCycles + 1
+        : 0;
+      this.lastCycleError = failed > 0
+        ? `${failed} T-80 checkpoint job(s) could not be scheduled.`
+        : undefined;
+      this.lastSuccessfulCycleAt = failed === 0 ? new Date() : this.lastSuccessfulCycleAt;
 
       this.adminGateway.setModuleOperationalStatus(
-        'odds', failedTotal ? 'DEGRADED' : 'READY',
-        `Grivit pricing batch processed ${fixtures.length} fixtures (${refreshed} priced, ${noPriceCount} returned no prices, ${failed} calculation errors) within the configured upcoming-fixture horizon.`,
+        'odds', failed ? 'DEGRADED' : 'READY',
+        `Grivit T-80 discovery processed ${fixtures.length} fixtures (${scheduled} new checkpoint jobs, ${skipped} skipped, ${failed} scheduling errors).`,
       );
-      this.adminGateway.publishModuleEvent('odds', 'odds:cycle-completed', {
+      this.adminGateway.publishModuleEvent('odds', 'odds:checkpoint-discovery-completed', {
         fixtureCount: fixtures.length,
-        refreshed,
-        failed: failedTotal,
-        calculationErrors: failed,
-        noPriceCount,
+        scheduled,
+        skipped,
+        failed,
         nextPageAvailable: Boolean(result.nextCursor),
-        scanScope: 'UPCOMING_NEXT_7_DAYS',
+        checkpointHoursBeforeKickoff: ODDS_CONFIG.pricingCheckpointHoursBeforeKickoff,
+        scanScope: 'T_MINUS_80_CHECKPOINT_DISCOVERY',
         inventorySweep: this.getMonitorStatus().inventorySweep,
         bookmaker: 'Grivit',
         externalApiCalls: 0,
@@ -511,21 +507,89 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
       this.cyclesFailed += 1;
       this.consecutiveCycleFailures += 1;
       this.adminGateway.setModuleOperationalStatus(
-        'odds', 'DEGRADED', `Grivit inventory pricing batch failed: ${message.slice(0, 300)}`,
+        'odds', 'DEGRADED', `Grivit T-80 checkpoint discovery failed: ${message.slice(0, 300)}`,
       );
       this.adminGateway.publishModuleEvent('odds', 'odds:worker-error', {
         message: message.slice(0, 500), occurredAt: new Date().toISOString(),
       });
-      this.logger.error(`Grivit inventory pricing batch failed: ${message}`);
+      this.logger.error(`Grivit T-80 checkpoint discovery failed: ${message}`);
     } finally {
       releasePermit?.();
       this.lastCycleCompletedAt = new Date();
       this.lastCycleDurationMs = Date.now() - startedAt;
       this.busy = false;
+      if (this.inventoryBackfillInProgress && !this.cursor) {
+        this.inventoryBackfillInProgress = false;
+        this.lastInventoryBackfillCompletedAt = new Date();
+      }
     }
   }
 
-  /** Consume only Odds-owned source-change jobs from the shared durable Sports queue. */
+  private async enqueueCheckpointJob(fixture: SportsFixtureRecord): Promise<boolean> {
+    const fixtureId = String(fixture.id ?? '').trim();
+    const kickoffAt = this.toDate(fixture.kickoffAt);
+    if (!fixtureId || !kickoffAt) return false;
+    const scheduledFor = getGrivitCheckpointSchedule(kickoffAt, new Date());
+    if (!scheduledFor) return false;
+
+    const checkpointAt = getGrivitCheckpointAt(kickoffAt);
+    if (!checkpointAt) return false;
+    const expiresAt = this.toDate((fixture as any).retentionExpiresAt) ?? undefined;
+    const checkpointId = createHash('sha256')
+      .update(`${fixtureId}|${kickoffAt.toISOString()}|${ODDS_CONFIG.modelVersion}`)
+      .digest('hex');
+
+    const existing = await this.checkpointModel.findOne({ eventId: fixtureId }).lean().exec() as Record<string, any> | null;
+    if (existing?.status === 'COMPLETE' && (Number(existing.selectionCount ?? 0) > 0 || String(existing.checkpointId) === checkpointId)) return false;
+    if (existing && String(existing.checkpointId) === checkpointId) return false;
+
+    if (existing) {
+      const activeLeaseExpiresAt = this.toDate(existing.leaseExpiresAt);
+      if (existing.status === 'PRICING' && activeLeaseExpiresAt && activeLeaseExpiresAt.getTime() > Date.now()) {
+        return false;
+      }
+      await this.checkpointModel.updateOne(
+        { eventId: fixtureId, checkpointId: existing.checkpointId },
+        {
+          $set: {
+            checkpointId,
+            expectedKickoffAt: kickoffAt,
+            checkpointAt,
+            status: 'PENDING',
+            ...(expiresAt ? { expiresAt } : {}),
+          },
+          $unset: { ownerId: 1, leaseExpiresAt: 1, failureReason: 1, failedAt: 1 },
+        },
+      ).exec();
+      return true;
+    }
+
+    try {
+      await this.checkpointModel.create({
+        eventId: fixtureId,
+        checkpointId,
+        expectedKickoffAt: kickoffAt,
+        checkpointAt,
+        status: 'PENDING',
+        attempts: 0,
+        ...(expiresAt ? { expiresAt } : {}),
+      });
+      return true;
+    } catch (error) {
+      if (Number((error as any)?.code) === 11000) return false;
+      throw error;
+    }
+  }
+
+  private isCheckpointableFixture(fixture: SportsFixtureRecord): boolean {
+    const state = String(fixture.status?.state ?? 'UNKNOWN').toUpperCase();
+    return ![
+      'LIVE', 'HALFTIME', 'EXTRA_TIME', 'PENALTIES',
+      'COMPLETED', 'POSTPONED', 'CANCELLED', 'CANCELED', 'ABANDONED',
+    ].includes(state) && fixture.status?.isFinal !== true;
+  }
+
+  /** Consume due work from the Odds-owned immutable T-80 checkpoint collection. */
   private async runQueueSafely(): Promise<void> {
     if (this.stopping || !ODDS_CONFIG.enabled || this.queueBusy) return;
     this.queueBusy = true;
@@ -533,88 +597,58 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
     this.lastQueuePassAt = new Date();
     let releasePermit: (() => void) | undefined;
     try {
-      releasePermit = await this.backgroundWork.acquire('odds:pricing-queue');
+      releasePermit = await this.backgroundWork.acquire('odds:checkpoint-worker');
       if (this.stopping) return;
+      const now = new Date();
+      const due = await this.checkpointModel.find({
+        checkpointAt: { $lte: now },
+        expectedKickoffAt: { $gt: now },
+        $or: [
+          { status: { $in: ['PENDING', 'FAILED'] } },
+          { status: 'PRICING', leaseExpiresAt: { $lte: now } },
+          { status: 'PRICING', leaseExpiresAt: { $exists: false } },
+        ],
+      }).sort({ checkpointAt: 1, eventId: 1 })
+        .limit(Math.max(1, ODDS_CONFIG.workerConcurrency * 2))
+        .lean().exec() as Array<Record<string, any>>;
 
-      const claims: Array<{ job: ClaimedSportsQueueJob; workerId: string }> = [];
-      for (let slot = 0; slot < ODDS_CONFIG.workerConcurrency; slot += 1) {
-        const workerId = `${this.workerId}:${slot}`;
-        const job = await this.queue.claimNext(
-          workerId,
-          QUEUE_LEASE_MS,
-          SportsQueueJobType.ODDS_PRICING_RECALCULATION,
-        );
-        if (!job) break;
-        claims.push({ job, workerId });
-      }
-      this.queueJobsClaimed += claims.length;
-      await Promise.all(claims.map(({ job, workerId }) => this.processQueuedJob(job, workerId)));
+      this.queueJobsClaimed += due.length;
+      await Promise.all(due.map((checkpoint) => this.processDueCheckpoint(checkpoint)));
     } catch (error) {
       this.lastQueueError = this.errorMessage(error).slice(0, 500);
-      this.logger.warn(`Odds source-change queue pass failed: ${this.lastQueueError}`);
+      this.logger.warn(`Grivit checkpoint worker pass failed: ${this.lastQueueError}`);
     } finally {
       releasePermit?.();
       this.queueBusy = false;
     }
   }
 
-  private async processQueuedJob(job: ClaimedSportsQueueJob, workerId: string): Promise<void> {
-    const heartbeat = setInterval(() => {
-      void this.queue.markHeartbeat(job.jobKey, workerId, QUEUE_LEASE_MS)
-        .then((renewed) => {
-          if (!renewed) this.logger.warn(`Odds queue lease ${job.jobKey} is no longer owned by this worker.`);
-        })
-        .catch((error: unknown) => this.logger.warn(`Odds queue heartbeat failed: ${this.errorMessage(error)}`));
-    }, QUEUE_HEARTBEAT_MS);
-    (heartbeat as unknown as { unref?: () => void }).unref?.();
-
+  private async processDueCheckpoint(checkpoint: Record<string, any>): Promise<void> {
+    const fixtureId = String(checkpoint.eventId ?? '').trim();
+    if (!fixtureId) return;
     try {
-      const fixtureId = String(job.scope.fixtureId ?? '').trim();
-      if (!fixtureId) throw new Error('Odds pricing queue job is missing fixtureId.');
       const fixture = await this.sportsRead.getFixture(fixtureId);
-      if (!fixture || !this.isWithinPricingWindow(fixture)) {
-        const completed = await this.queue.markCompleted(job.jobKey, workerId);
-        if (completed) {
-          this.queueJobsCompleted += 1;
-          this.logger.debug(
-            `Skipped out-of-window Grivit pricing job for ${fixtureId}; the rolling inventory sweep will pick it up if it enters the seven-day horizon.`,
-          );
-        } else {
-          this.logger.warn(`Odds queue job ${job.jobKey} lost its processing lease before skip completion.`);
-        }
+      if (!fixture || !this.isCheckpointableFixture(fixture)) {
+        await this.checkpointModel.updateOne(
+          { eventId: fixtureId, checkpointId: checkpoint.checkpointId, status: { $ne: 'COMPLETE' } },
+          { $set: { status: 'COMPLETE', selectionCount: 0, completedAt: new Date(), failureReason: 'FIXTURE_NOT_PRICEABLE' } },
+        ).exec();
         return;
       }
-      const pricingOutcome = await this.refreshFixtureWithOutcome(fixture);
-      if (pricingOutcome.status === 'NO_PRICE') {
-        throw new RetryableOddsPricingOutputError(fixtureId);
-      }
-      if (pricingOutcome.status === 'UNPRICEABLE') {
-        const completed = await this.queue.markCompleted(job.jobKey, workerId);
-        if (completed) {
-          this.queueJobsCompleted += 1;
-          this.logger.debug(
-            `Completed Grivit pricing job for ${fixtureId}; fixture status ${String(fixture.status?.state ?? 'UNKNOWN')} is not priceable.`,
-          );
-        } else {
-          this.logger.warn(`Odds queue job ${job.jobKey} lost its processing lease before invalid-fixture completion.`);
-        }
+      const kickoffAt = this.toDate(fixture.kickoffAt);
+      const queuedKickoffAt = this.toDate(checkpoint.expectedKickoffAt);
+      if (!kickoffAt || !queuedKickoffAt || kickoffAt.getTime() !== queuedKickoffAt.getTime()) {
+        await this.enqueueCheckpointJob(fixture);
         return;
       }
-      await this.enqueuePredictionRecalculationForFixture(fixtureId);
-      const completed = await this.queue.markCompleted(job.jobKey, workerId);
-      if (completed) {
-        this.queueJobsCompleted += 1;
-        this.lastQueueError = undefined;
-      } else {
-        this.logger.warn(`Odds queue job ${job.jobKey} lost its processing lease before completion.`);
-      }
+      const result = await this.refreshFixtureWithOutcome(fixture);
+      if (result.status === 'NO_PRICE') throw new RetryableOddsPricingOutputError(fixtureId);
+      this.queueJobsCompleted += 1;
+      this.lastQueueError = undefined;
     } catch (error) {
       this.queueJobsFailed += 1;
       this.lastQueueError = this.errorMessage(error).slice(0, 500);
-      const outcome = await this.queue.markFailed(job, workerId, error);
-      this.logger.warn(`Odds source-change job ${job.jobKey} failed and was ${outcome.toLowerCase()}: ${this.lastQueueError}`);
-    } finally {
-      clearInterval(heartbeat);
+      this.logger.warn(`Grivit checkpoint ${fixtureId} failed and remains retryable: ${this.lastQueueError}`);
     }
   }
 
@@ -625,7 +659,7 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
   private async refreshFixtureWithOutcome(
     fixture: SportsFixtureRecord,
   ): Promise<FixturePricingOutcome> {
-    const priceCount = Number(await this.oddsService.refreshFixture(String(fixture.id)));
+    const priceCount = Number(await this.oddsService.refreshFixture(String(fixture.id), this.toDate(fixture.kickoffAt) ?? undefined));
     if (Number.isFinite(priceCount) && priceCount > 0) {
       return { status: 'PRICED', priceCount };
     }
@@ -643,96 +677,8 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
     return Boolean(retentionExpiresAt && retentionExpiresAt.getTime() <= Date.now());
   }
 
-  private async enqueuePredictionRecalculationForFixture(
-    fixtureId: string,
-  ): Promise<void> {
-    const fixture = await this.sportsRead.getFixture(fixtureId);
-    if (!fixture || !this.isUpcomingPredictionFixture(fixture)) return;
-    await this.enqueuePredictionRecalculations([fixture]);
-  }
-
-  private async enqueuePredictionRecalculations(
-    fixtures: SportsFixtureRecord[],
-  ): Promise<number> {
-    const candidates = fixtures.filter((fixture) => this.isUpcomingPredictionFixture(fixture));
-    if (!candidates.length) return 0;
-
-    let enqueued = 0;
-    const readinessBatchSize = 500;
-    for (let offset = 0; offset < candidates.length; offset += readinessBatchSize) {
-      const batch = candidates.slice(offset, offset + readinessBatchSize);
-      const readinessByEvent = await this.oddsService.getPredictionReadinessForEvents(
-        batch.map((fixture) => String(fixture.id)),
-      );
-
-      // Report why fixtures are still waiting for a prediction trigger. This
-      // keeps insufficient Sports history, stale source revisions and invalid
-      // prices distinguishable without weakening Grivit's quality thresholds.
-      const waitingReasons = new Map<string, { count: number; examples: string[] }>();
-      let readyFixtureCount = 0;
-      for (const fixture of batch) {
-        const fixtureId = String(fixture.id);
-        const readiness = readinessByEvent.get(fixtureId);
-        if (readiness?.ready === true) {
-          readyFixtureCount += 1;
-          continue;
-        }
-        const reason = String(readiness?.reason ?? 'No Grivit readiness record was returned.');
-        const bucket = waitingReasons.get(reason) ?? { count: 0, examples: [] };
-        bucket.count += 1;
-        if (bucket.examples.length < 3) bucket.examples.push(fixtureId);
-        waitingReasons.set(reason, bucket);
-      }
-      if (waitingReasons.size > 0) {
-        const summary = [...waitingReasons.entries()]
-          .map(([reason, value]) => `${value.count}× ${reason} [${value.examples.join(', ')}]`)
-          .join('; ');
-        this.logger.debug(
-          `Grivit readiness batch ${batch.length}: ready=${readyFixtureCount}, waiting=${batch.length - readyFixtureCount}; ${summary}`,
-        );
-      }
-
-      const enqueueConcurrency = 2;
-      for (let cursor = 0; cursor < batch.length; cursor += enqueueConcurrency) {
-        const enqueueBatch = batch.slice(cursor, cursor + enqueueConcurrency);
-        const results = await Promise.all(enqueueBatch.map(async (fixture) => {
-          const fixtureId = String(fixture.id);
-          const readiness = readinessByEvent.get(fixtureId);
-          if (!readiness?.ready) return false;
-          const latestOddsUpdatedAt = this.toDate(readiness.latestOddsUpdatedAt);
-          if (!latestOddsUpdatedAt) return false;
-
-          const predictionSourceUpdatedAt = latestOddsUpdatedAt.toISOString();
-          const result = await this.queue.enqueueIfMissing({
-            type: SportsQueueJobType.PREDICTION_ENGINE_RECALCULATION,
-            scope: {
-              fixtureId,
-              predictionSourceUpdatedAt,
-            },
-            priority: 75,
-            scheduledFor: new Date(),
-            triggerEventId: `prediction:grivit:${fixtureId}:${predictionSourceUpdatedAt}`,
-          });
-          return result.created;
-        }));
-        enqueued += results.filter(Boolean).length;
-      }
-    }
-
-    return enqueued;
-  }
-
-  private isUpcomingPredictionFixture(fixture: SportsFixtureRecord): boolean {
-    if (!this.isWithinPricingWindow(fixture)) return false;
-    const state = String(fixture.status?.state ?? 'UNKNOWN').toUpperCase();
-    return ![
-      'LIVE', 'HALFTIME', 'EXTRA_TIME', 'PENALTIES',
-      'COMPLETED', 'POSTPONED', 'CANCELLED', 'CANCELED', 'ABANDONED',
-    ].includes(state) && fixture.status?.isFinal !== true;
-  }
-
-  /** Date eligibility is separate from prediction eligibility so cancelled
-   * fixtures in-window still pass through OddsService and lose stale quotes. */
+  /** Discovery eligibility is separate from prediction eligibility; cancelled
+   * fixtures are excluded before an immutable T-80 job can be created. */
   private isWithinPricingWindow(fixture: SportsFixtureRecord): boolean {
     const kickoffAt = this.toDate(fixture.kickoffAt);
     const now = Date.now();
@@ -798,6 +744,9 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
     return error instanceof Error ? error.message : String(error);
   }
 }
+
+
+
 
 
 

@@ -69,3 +69,4 @@ describe('BetLabMarketService fixture pagination', () => {
     expect(result.pagination).toEqual({ page: 1, limit: 20, total: 0, pages: 0 });
   });
 });
+

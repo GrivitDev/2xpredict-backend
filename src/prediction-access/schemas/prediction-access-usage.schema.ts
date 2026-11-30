@@ -39,3 +39,4 @@ PredictionAccessUsageSchema.index(
   { unique: true },
 );
 PredictionAccessUsageSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+

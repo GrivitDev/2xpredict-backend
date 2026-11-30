@@ -216,6 +216,15 @@ export class MarketPrediction {
   @Prop({ required: true, type: Date, index: true })
   fixtureDate!: Date;
 
+  @Prop({ type: Date, index: true })
+  predictionCheckpointAt?: Date;
+
+  @Prop({ type: String, trim: true })
+  oddsCheckpointId?: string;
+
+  @Prop({ type: Date })
+  oddsCheckpointAt?: Date;
+
   @Prop({ type: Boolean, default: false, index: true })
   live?: boolean;
 
@@ -335,3 +344,5 @@ MarketPredictionSchema.index(
   { retentionExpiresAt: 1 },
   { expireAfterSeconds: 0, name: 'ttl_prediction_market_retention' },
 );
+
+

@@ -176,12 +176,7 @@ export class GoalsMarketEngine {
         return key === 'YES' ? yes : 1 - yes;
       }
       case PredictionMarket.CORRECT_SCORE:
-        if (
-          selection.homeGoals === undefined ||
-          selection.awayGoals === undefined
-        )
-          return null;
-        return matrix[selection.homeGoals]?.[selection.awayGoals] ?? 0;
+        return this.correctScoreProbability(matrix, selection, 5);
       case PredictionMarket.WIN_TO_NIL:
         if (key === 'HOME_WIN_TO_NIL')
           return matrixProbability(
@@ -224,6 +219,41 @@ export class GoalsMarketEngine {
     }
   }
 
+
+  /** Exact-score grid plus the three aggregate "any other" outcomes. */
+  private correctScoreProbability(
+    matrix: number[][],
+    selection: ExpandedMarketSelection,
+    maximumListedGoals: number,
+  ): number | null {
+    const match = /^SCORE_(\d+)_(\d+)$/.exec(selection.key);
+    const homeGoals = selection.homeGoals ?? (match ? Number(match[1]) : undefined);
+    const awayGoals = selection.awayGoals ?? (match ? Number(match[2]) : undefined);
+    if (homeGoals !== undefined && awayGoals !== undefined) {
+      return matrix[homeGoals]?.[awayGoals] ?? 0;
+    }
+
+    const outsideListedGrid = (home: number, away: number) =>
+      home > maximumListedGoals || away > maximumListedGoals;
+    let probability = 0;
+    for (let home = 0; home < matrix.length; home += 1) {
+      for (let away = 0; away < (matrix[home]?.length ?? 0); away += 1) {
+        if (!outsideListedGrid(home, away)) continue;
+        const isSelected = selection.key === 'ANY_OTHER_HOME'
+          ? home > away
+          : selection.key === 'ANY_OTHER_DRAW'
+            ? home === away
+            : selection.key === 'ANY_OTHER_AWAY'
+              ? away > home
+              : false;
+        if (isSelected) probability += matrix[home][away];
+      }
+    }
+    return ['ANY_OTHER_HOME', 'ANY_OTHER_DRAW', 'ANY_OTHER_AWAY'].includes(selection.key)
+      ? PredictionMathUtil.clamp(probability, 0, 1)
+      : null;
+  }
+
   private dataQuality(input: PredictionModelInput): number {
     const sample = Math.min(
       1,
@@ -241,5 +271,7 @@ export class GoalsMarketEngine {
     );
   }
 }
+
+
 
 

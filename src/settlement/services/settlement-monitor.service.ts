@@ -19,6 +19,7 @@ import { SettlementJobStatus } from '../enums/settlement-job-status.enum';
 import { SettlementWorkerService } from './settlement-worker.service';
 import { SETTLEMENT_CONFIG } from '../config/settlement.config';
 import { SystemMonitorService } from '../../system-monitor/system-monitor.service';
+import { AdminMonitorSnapshotCache, resolveAdminMonitorSnapshotTtlMs } from '../../system-monitor/admin-monitor-snapshot-cache.util';
 import { SettlementMonitorAlert, SettlementMonitorHealth, SettlementMonitorHealthStatus } from '../interfaces/settlement-monitor.interface';
 import { collectSettlementCrossModuleHealth } from '../utils/settlement-cross-module-health.util';
 import {
@@ -29,6 +30,10 @@ import {
 
 @Injectable()
 export class SettlementMonitorService implements OnModuleInit {
+  private readonly overviewCache = new AdminMonitorSnapshotCache<any>(
+    resolveAdminMonitorSnapshotTtlMs(),
+  );
+
   onModuleInit(): void {
     this.systemMonitor.registerModule('settlement');
   }
@@ -48,9 +53,12 @@ export class SettlementMonitorService implements OnModuleInit {
     private readonly systemMonitor: SystemMonitorService,
   ) {}
 
-  async getOverview() {
+  async getOverview(forceRefresh = false) {
     try {
-      return await this.buildOverview();
+      return await this.overviewCache.getOrRefresh(
+        () => this.buildOverview(),
+        forceRefresh,
+      );
     } catch (error) {
       this.systemMonitor.reportMonitorSnapshot('settlement', {
         status: 'FAILED',
@@ -502,5 +510,6 @@ export class SettlementMonitorService implements OnModuleInit {
     );
   }
 }
+
 
 

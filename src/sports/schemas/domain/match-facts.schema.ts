@@ -81,3 +81,5 @@ export class SportsMatchFacts implements SportsMatchFactsRecord {
 export const SportsMatchFactsSchema = SchemaFactory.createForClass(SportsMatchFacts);
 SportsMatchFactsSchema.index({ competitionId: 1, seasonId: 1, normalizedAt: -1 });
 SportsMatchFactsSchema.index({ competitionId: 1, seasonYear: 1, normalizedAt: -1 });
+
+

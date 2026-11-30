@@ -1,10 +1,10 @@
 import { BadRequestException, Controller, Get, Query, Param } from '@nestjs/common';
-import { SportsDerivedProjectionService } from '../services/sports-derived-projection.service';
+import { SportsDomainReadService } from '../services/sports-domain-read.service';
 
 /** Read surface for reusable, event-triggered football projections. */
 @Controller('sports/v2')
 export class SportsDerivedReadController {
-  constructor(private readonly derived: SportsDerivedProjectionService) {}
+  constructor(private readonly derived: SportsDomainReadService) {}
 
   @Get('competitions/:competitionId/standings')
   getStandings(@Param('competitionId') competitionId: string, @Query('seasonId') seasonId?: string) {
@@ -13,7 +13,7 @@ export class SportsDerivedReadController {
 
   @Get('competitions/:competitionId/scoring')
   getCompetitionScoring(@Param('competitionId') competitionId: string, @Query('seasonId') seasonId?: string) {
-    return this.derived.getCompetitionScoring(competitionId, this.required(seasonId, 'seasonId'));
+    return this.derived.getCompetitionScoringTotals(competitionId, this.required(seasonId, 'seasonId'));
   }
 
   @Get('teams/:teamId/form')
@@ -23,17 +23,37 @@ export class SportsDerivedReadController {
 
   @Get('teams/:teamId/home-away')
   getTeamHomeAway(@Param('teamId') teamId: string, @Query('competitionId') competitionId?: string, @Query('seasonId') seasonId?: string) {
-    return this.derived.getTeamHomeAway(teamId, this.required(competitionId, 'competitionId'), this.required(seasonId, 'seasonId'));
+    return this.derived.getTeamHomeAwayRecord(teamId, this.required(competitionId, 'competitionId'), this.required(seasonId, 'seasonId'));
   }
 
   @Get('teams/:teamId/scoring')
-  getTeamScoring(@Param('teamId') teamId: string, @Query('competitionId') competitionId?: string, @Query('seasonId') seasonId?: string) {
-    return this.derived.getTeamScoring(teamId, this.required(competitionId, 'competitionId'), this.required(seasonId, 'seasonId'));
+  getTeamScoring(
+    @Param('teamId') teamId: string,
+    @Query('competitionId') competitionId?: string,
+    @Query('seasonId') seasonId?: string,
+    @Query('scope') scope?: string,
+  ) {
+    return this.derived.getTeamScoringRecord(
+      teamId,
+      this.required(competitionId, 'competitionId'),
+      this.required(seasonId, 'seasonId'),
+      this.parseScope(scope),
+    );
   }
 
   @Get('teams/:teamId/statistics')
-  getTeamStatistics(@Param('teamId') teamId: string, @Query('competitionId') competitionId?: string, @Query('seasonId') seasonId?: string) {
-    return this.derived.getTeamStatistics(teamId, this.required(competitionId, 'competitionId'), this.required(seasonId, 'seasonId'));
+  getTeamStatistics(
+    @Param('teamId') teamId: string,
+    @Query('competitionId') competitionId?: string,
+    @Query('seasonId') seasonId?: string,
+    @Query('scope') scope?: string,
+  ) {
+    return this.derived.getTeamStatisticsAggregate(
+      teamId,
+      this.required(competitionId, 'competitionId'),
+      this.required(seasonId, 'seasonId'),
+      this.parseScope(scope),
+    );
   }
 
   @Get('head-to-head')
@@ -51,4 +71,15 @@ export class SportsDerivedReadController {
     if (!normalized) throw new BadRequestException(`${field} is required.`);
     return normalized;
   }
+
+  private parseScope(value?: string): 'HOME' | 'AWAY' | undefined {
+    if (!value?.trim()) return undefined;
+    const scope = value.trim().toUpperCase();
+    if (scope !== 'HOME' && scope !== 'AWAY') {
+      throw new BadRequestException('scope must be HOME or AWAY.');
+    }
+    return scope;
+  }
 }
+
+

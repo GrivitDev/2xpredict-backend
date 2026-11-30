@@ -205,3 +205,5 @@ PickCenterSchema.index(
   { retentionExpiresAt: 1 },
   { expireAfterSeconds: 0, name: 'ttl_pick_center_retention' },
 );
+
+

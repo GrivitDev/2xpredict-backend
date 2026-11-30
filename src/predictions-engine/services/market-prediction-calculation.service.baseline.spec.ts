@@ -93,3 +93,4 @@ describe('MarketPredictionCalculationService mandatory baseline 1X2', () => {
     expect(marketOddsService.extractSelectionPrice).toHaveBeenCalledTimes(3);
   });
 });
+

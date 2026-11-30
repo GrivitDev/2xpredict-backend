@@ -10,3 +10,4 @@ export type PaidPredictionPlan = Exclude<
   PredictionAccessPlan,
   PredictionAccessPlan.ANONYMOUS | PredictionAccessPlan.FREE
 >;
+

@@ -41,3 +41,5 @@ export class SportsVenue {
 export const SportsVenueSchema = SchemaFactory.createForClass(SportsVenue);
 SportsVenueSchema.index({ espnId: 1 }, { unique: true, sparse: true });
 SportsVenueSchema.index({ country: 1, city: 1, name: 1 });
+
+

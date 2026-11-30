@@ -1,8 +1,7 @@
-import { forwardRef, Inject, Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { SportsDomainReadService } from '../../sports/services/sports-domain-read.service';
-import { SportsDomainCollectionService } from '../../sports/services/sports-domain-collection.service';
 import type { SportsMatchReadModel } from '../../sports/interfaces/sports-read.interface';
 import { MarketPrediction } from '../../predictions-engine/schemas/market-prediction.schema';
 import { PredictionSettlementOutcome } from '../enums/settlement-prediction-outcome.enum';
@@ -24,7 +23,6 @@ import { BetLabSettlementService } from './bet-lab-settlement.service';
 import { SettlementEventLogService } from './settlement-event-log.service';
 import { SettlementQueueService } from './settlement-queue.service';
 import { isSportsFixtureFinished, isSportsFixtureSettleable } from '../utils/fixture-lifecycle.util';
-import { SETTLEMENT_CONFIG } from '../config/settlement.config';
 
 @Injectable()
 export class SettlementProcessorService {
@@ -36,8 +34,6 @@ export class SettlementProcessorService {
     @InjectModel(MarketPrediction.name)
     private readonly marketPredictionModel: Model<MarketPrediction>,
     private readonly sportsRead: SportsDomainReadService,
-    @Inject(forwardRef(() => SportsDomainCollectionService))
-    private readonly sportsCollection: SportsDomainCollectionService,
     private readonly factsService: FootballMatchFactsService,
     private readonly predictionSettlementService: PredictionSettlementService,
     private readonly betLabSettlementService: BetLabSettlementService,
@@ -382,15 +378,10 @@ export class SettlementProcessorService {
             continue;
           }
 
-          let timelineCoverageComplete = false;
-          try {
-            timelineCoverageComplete = await this.sportsCollection.hasCompleteMatchPlays(match.fixture.id);
-          } catch (error) {
-            this.logger.warn(
-              `Could not verify historical Core Plays coverage for ${eventId}: ${this.errorMessage(error)}`,
-            );
-          }
-          const facts = this.factsService.extract(match, { timelineCoverageComplete });
+          // The canonical Sports model currently exposes normalized Summary
+          // events as PARTIAL evidence; it does not claim complete Core Plays
+          // coverage. Event markets therefore remain unresolved when they need it.
+          const facts = this.factsService.extract(match, { timelineCoverageComplete: false });
           const beforeSettled = counts.predictionSelectionsSettled;
           const beforeUnresolved = counts.predictionSelectionsUnresolved;
           const eventReasons: string[] = [];
@@ -488,147 +479,23 @@ export class SettlementProcessorService {
   }
 
   /**
-   * Finished-match evidence is recovered through the existing Sports
-   * collection boundary. A Summary refresh is attempted only when the final
-   * score/statistics snapshot is missing or stale; Core Plays is requested
-   * when complete timeline coverage has not yet been confirmed.
-   *
-   * Provider failures are fail-safe: the current normalized Sports facts are
-   * still evaluated, and any market requiring missing evidence remains
-   * UNRESOLVED for the queue's normal partial retry.
+   * Settlement consumes only the canonical post-match Sports snapshot.
+   * The Sports post-match collection lane owns Summary collection and
+   * normalization; settlement never calls an ESPN provider or collection API.
+   * If the latest normalized facts are incomplete, affected markets remain
+   * UNRESOLVED and the settlement queue retries after Sports updates the facts.
    */
   private async recoverFinalMatchEvidence(
     initialMatch: SportsMatchReadModel,
     job: SettlementJobDocument,
   ): Promise<{ match: SportsMatchReadModel; facts: ReturnType<FootballMatchFactsService['extract']> }> {
-    let match = initialMatch;
-    let fixture = match.fixture;
-
-    // Stage 9: first re-normalize the latest retained raw ESPN Summary locally.
-    // This avoids another ESPN call when raw Summary exists but normalized facts
-    // are missing or were produced by an older normalization version.
-    const summaryMetadata = match.matchSummary;
-    const normalizedFacts = match.matchFacts;
-    const summaryNeedsNormalization = Boolean(
-      summaryMetadata && (
-        !normalizedFacts ||
-        normalizedFacts.sourcePayloadHash !== summaryMetadata.payloadHash ||
-        normalizedFacts.sourceRevision !== summaryMetadata.revision ||
-        normalizedFacts.normalizationVersion !== '1.1.0'
-      ),
-    );
-    if (isSportsFixtureFinished(fixture) && summaryNeedsNormalization) {
-      try {
-        await this.sportsCollection.normalizeStoredMatchSummary(fixture);
-        await this.queue.assertProcessingLease(job);
-        const normalizedMatch = await this.sportsRead.getMatch(fixture.id);
-        if (normalizedMatch) {
-          match = normalizedMatch;
-          fixture = normalizedMatch.fixture;
-        }
-      } catch (error) {
-        this.logger.warn(
-          `Retained ESPN Summary normalization failed for ${fixture.id}; settlement will use the verified facts already available: ${this.errorMessage(error)}`,
-        );
-      }
-    }
-    if (!isSportsFixtureFinished(fixture)) {
-      return {
-        match,
-        facts: this.factsService.extract(match, { timelineCoverageComplete: false }),
-      };
-    }
-
-    let timelineCoverageComplete = false;
-    try {
-      timelineCoverageComplete = await this.sportsCollection.hasCompleteMatchPlays(fixture.id);
-    } catch (error) {
-      this.logger.warn(
-        `Could not verify Core Plays coverage for ${fixture.id}: ${this.errorMessage(error)}`,
-      );
-    }
-
-    let facts = this.factsService.extract(match, { timelineCoverageComplete });
-    let sportsDataRefreshed = false;
-    const statisticsFreshnessMs = SETTLEMENT_CONFIG.evidence.fullTimeStatisticsFreshnessMs;
-    const completedAtValue = fixture.completedAt?.getTime();
-    const completedAt = Number.isFinite(completedAtValue)
-      ? (fixture.completedAt as Date)
-      : undefined;
-    const needsSummary =
-      facts.scoreSource !== 'ESPN_SUMMARY' ||
-      !this.hasFreshTeamStatistics(facts, statisticsFreshnessMs, completedAt) ||
-      Object.keys(facts.homeStats).length === 0 ||
-      Object.keys(facts.awayStats).length === 0 ||
-      facts.homeGoals === undefined ||
-      facts.awayGoals === undefined ||
-      (facts.afterExtraTime === true && facts.regulationScoreAvailable !== true);
-
-    if (needsSummary && match.competition?.slug && fixture.espnEventId) {
-      try {
-        const shouldCollect = await this.sportsCollection.shouldCollectFixtureSummary(
-          fixture.espnEventId,
-          completedAt ? statisticsFreshnessMs : 0,
-          5 * 60_000,
-          completedAt,
-        );
-        if (shouldCollect) {
-          await this.queue.assertProcessingLease(job);
-          const summaryFixture = await this.sportsCollection.collectFixtureSummary(
-            match.competition.slug,
-            fixture.espnEventId,
-            {
-              competitionId: fixture.competitionId,
-              seasonId: fixture.seasonId,
-              seasonYear: fixture.seasonYear,
-            },
-          );
-          // collectFixtureSummary persists the raw response and normalized facts
-          // independently of whether its fixture normalizer returns a fixture.
-          sportsDataRefreshed = true;
-          this.logger.log(`Requested ESPN Summary recovery for finished Sports fixture ${fixture.id}${summaryFixture ? '' : ' (raw Summary retained; fixture normalization incomplete)'}.`);
-        }
-      } catch (error) {
-        this.logger.warn(
-          `ESPN Summary recovery failed for finished Sports fixture ${fixture.id}; settlement will retain unresolved evidence: ${this.errorMessage(error)}`,
-        );
-      }
-    }
-
-    if (!timelineCoverageComplete) {
-      try {
-        const shouldCollect = await this.sportsCollection.shouldCollectMatchPlays(fixture.id);
-        if (shouldCollect) {
-          await this.queue.assertProcessingLease(job);
-          const playsResult = await this.sportsCollection.collectMatchPlays(fixture);
-          if (playsResult) {
-            sportsDataRefreshed = true;
-            this.logger.log(`Requested Core Plays recovery for finished Sports fixture ${fixture.id}.`);
-          }
-        }
-      } catch (error) {
-        this.logger.warn(
-          `Core Plays recovery failed for finished Sports fixture ${fixture.id}; event markets will remain unresolved where coverage is required: ${this.errorMessage(error)}`,
-        );
-      }
-    }
-
-    if (sportsDataRefreshed) {
-      await this.queue.assertProcessingLease(job);
-      const refreshedMatch = await this.sportsRead.getMatch(fixture.id);
-      if (refreshedMatch) match = refreshedMatch;
-      try {
-        timelineCoverageComplete = await this.sportsCollection.hasCompleteMatchPlays(match.fixture.id);
-      } catch (error) {
-        timelineCoverageComplete = false;
-        this.logger.warn(
-          `Could not verify refreshed Core Plays coverage for ${fixture.id}: ${this.errorMessage(error)}`,
-        );
-      }
-    }
-
-    facts = this.factsService.extract(match, { timelineCoverageComplete });
-    return { match, facts };
+    await this.queue.assertProcessingLease(job);
+    const latestMatch = await this.sportsRead.getMatch(initialMatch.fixture.id);
+    const match = latestMatch ?? initialMatch;
+    return {
+      match,
+      facts: this.factsService.extract(match, { timelineCoverageComplete: false }),
+    };
   }
 
   private hasFreshTeamStatistics(
@@ -667,3 +534,4 @@ export class SettlementProcessorService {
     };
   }
 }
+

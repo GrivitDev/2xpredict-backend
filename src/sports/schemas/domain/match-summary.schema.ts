@@ -51,3 +51,5 @@ export class SportsMatchSummary {
 
 export const SportsMatchSummarySchema = SchemaFactory.createForClass(SportsMatchSummary);
 SportsMatchSummarySchema.index({ competitionId: 1, seasonId: 1, lastCollectedAt: -1 });
+
+

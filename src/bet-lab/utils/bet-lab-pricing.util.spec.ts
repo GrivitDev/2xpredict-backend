@@ -50,3 +50,4 @@ describe('Bet Lab slip pricing', () => {
     expect(result.fairProbability).toBeNull();
   });
 });
+

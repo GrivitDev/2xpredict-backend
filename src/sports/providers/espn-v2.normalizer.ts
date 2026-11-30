@@ -110,7 +110,9 @@ export class EspnV2Normalizer {
         raw.countryName,
       ),
       logo: this.readImage(raw.logos, raw.logo),
-      isActive: this.readBoolean(raw.active, raw.isActive) ?? true,
+      // League eligibility is derived from the season end dates persisted by
+      // the collection services. No catalogue allowlist is applied here.
+      isActive: this.readBoolean(raw.active, raw.isActive) !== false,
       currentSeasonId: year ? this.seasonId(competitionId, year) : undefined,
       currentSeasonYear: year,
       currentSeasonStartDate: startDate,
@@ -2014,6 +2016,9 @@ export class EspnV2Normalizer {
     return undefined;
   }
 }
+
+
+
 
 
 

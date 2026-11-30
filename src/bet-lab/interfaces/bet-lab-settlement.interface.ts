@@ -34,3 +34,4 @@ export interface ApplyBetLabSettlementResult {
   grossReturn: number;
   alreadyApplied: boolean;
 }
+

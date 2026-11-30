@@ -9,3 +9,4 @@ export function authenticatedUserId(user: unknown): string {
   }
   return String(raw);
 }
+

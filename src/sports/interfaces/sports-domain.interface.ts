@@ -163,6 +163,13 @@ export interface SportsFixtureRecord {
   retentionExpiresAt?: Date;
   /** Season duration plus three grace months, used to recompute expiry if kickoff moves. */
   retentionDurationMonths?: number;
+  collectionState?: {
+    bootstrapSummary?: Record<string, unknown>;
+    preMatchSummary?: Record<string, unknown>;
+    postMatchSummary?: Record<string, unknown>;
+    live?: Record<string, unknown>;
+    retention?: Record<string, unknown>;
+  };
   rawPayload?: Record<string, unknown>;
   source: SportsSourceMetadata;
   createdAt: Date;
@@ -257,6 +264,8 @@ export interface SportsMatchOddsSnapshotRecord {
   source: SportsSourceMetadata;
   createdAt: Date;
 }
+
+
 
 
 

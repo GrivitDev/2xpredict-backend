@@ -9,3 +9,4 @@ export enum BetLabSettlementOutcome {
   PARTIALLY_WON = 'PARTIALLY_WON',
   PARTIALLY_LOST = 'PARTIALLY_LOST',
 }
+

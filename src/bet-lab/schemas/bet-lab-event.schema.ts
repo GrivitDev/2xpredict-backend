@@ -44,3 +44,4 @@ export class BetLabEvent {
 export const BetLabEventSchema = SchemaFactory.createForClass(BetLabEvent);
 BetLabEventSchema.index({ createdAt: -1 });
 BetLabEventSchema.index({ level: 1, createdAt: -1 });
+

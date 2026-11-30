@@ -56,9 +56,6 @@ describe('OddsService mandatory baseline Grivit pricing', () => {
     service.sportsRevisions = {
       getCurrentRevision: jest.fn().mockResolvedValue(fixtureRevision),
     };
-    service.sportsReadiness = {
-      getFixtureReadiness: jest.fn().mockResolvedValue(null),
-    };
     service.pricingEngine = {
       calculate: jest.fn().mockReturnValue(modelPrices),
     };
@@ -67,11 +64,18 @@ describe('OddsService mandatory baseline Grivit pricing', () => {
       persistedBatches.push(documents);
     });
 
-    const persistedCount = await service.refreshFixture(fixtureId);
+    const checkpointAt = new Date(fixture.kickoffAt.getTime() - 80 * 60 * 60_000);
+    const persistedCount = await service.calculateFixturePrices(
+      fixtureId,
+      'test-checkpoint-id',
+      checkpointAt,
+      fixture.kickoffAt,
+    );
 
     expect(persistedCount).toBe(3);
     expect(service.pricingEngine.calculate).toHaveBeenCalledTimes(1);
-    expect(service.sportsReadiness.getFixtureReadiness).toHaveBeenCalledTimes(1);
+    // Readiness is built locally from the Sports projections already loaded by this pricing pass.
+    expect(service.sportsReadiness).toBeUndefined();
     expect(service.writePriceDocuments).toHaveBeenCalledTimes(1);
 
     const saved = persistedBatches.flat();
@@ -93,6 +97,9 @@ describe('OddsService mandatory baseline Grivit pricing', () => {
       && row.dataQuality === 0.05
       && row.fixtureSourceRevision === fixtureRevision
       && row.calculationVersion === ODDS_CONFIG.modelVersion
+      && row.checkpointId === 'test-checkpoint-id'
+      && row.checkpointAt.getTime() === checkpointAt.getTime()
+      && row.expectedKickoffAt.getTime() === fixture.kickoffAt.getTime()
       && typeof row.sourceDataHash === 'string'
       && row.sourceDataHash.length > 0,
     )).toBe(true);
@@ -103,3 +110,5 @@ describe('OddsService mandatory baseline Grivit pricing', () => {
     expect(saved.every((row) => Number.isFinite(row.decimalOdds) && row.decimalOdds >= 1.01)).toBe(true);
   });
 });
+
+

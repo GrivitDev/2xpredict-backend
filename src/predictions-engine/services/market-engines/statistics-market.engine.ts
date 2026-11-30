@@ -40,48 +40,48 @@ export class StatisticsMarketEngine {
 
     const forecast = this.statForecastService.forecast(
       input.context,
-      definition.key,
+      String(definition.key),
     );
+    const forecastQuality = forecast
+      ? PredictionMathUtil.clamp(0.18 + Math.min(1, forecast.sampleSize / 12) * 0.72, 0.18, 0.90)
+      : 0;
+
     const results = selections.map((selection): SelectionModelOutput => {
       const probability = forecast
         ? this.getProbability(definition.key, selection, forecast)
         : null;
-      const sampleQuality = forecast
-        ? Math.min(1, forecast.sampleSize / 12)
-        : 0;
       return selectionOutput(
         selection,
         probability,
-        forecast?.source ?? 'No qualifying historic team-stat sample',
+        forecast?.source ?? 'No statistical forecast handler is registered for this market.',
         [PredictionSource.HISTORICAL_COUNT_MODEL],
-        forecast
-          ? PredictionMathUtil.clamp(0.18 + sampleQuality * 0.72, 0, 0.9)
-          : 0,
-        forecast
-          ? []
-          : [
-              'At least five qualifying Sports team-statistics observations are required for this market.',
-            ],
+        forecastQuality,
+        [
+          ...(forecast?.priorOnly
+            ? ['No qualifying historical statistic was found; a configured per-team prior supplied the forecast.']
+            : []),
+          ...(forecast && forecast.sampleSize > 0
+            ? [`The forecast uses ${forecast.sampleSize} available historical match observations, progressively blended with configured priors.`]
+            : []),
+        ],
       );
     });
+
     const calculated = results.some((result) => result.status === 'CALCULATED');
     return {
       handled: true,
       selections: results,
-      calculationMethod:
-        forecast?.source ??
-        'Unavailable: insufficient historical statistic observations',
-      dataQuality: forecast ? Math.min(1, forecast.sampleSize / 12) : 0,
-      unavailableReason: calculated
-        ? undefined
-        : 'Insufficient Sports normalized team-statistics history.',
+      calculationMethod: forecast?.source ?? 'Unavailable: statistical forecast handler missing',
+      dataQuality: forecastQuality,
+      unavailableReason: calculated ? undefined : 'No valid statistical probability was produced.',
       diagnostics: forecast
         ? [
             `Historical sample size: ${forecast.sampleSize}.`,
             `Estimated ${forecast.metric}: ${forecast.mean ?? forecast.totalMean ?? 'not available'}.`,
-            `Count dispersion model: ${forecast.dispersionMethod === 'NEGATIVE_BINOMIAL' ? 'Negative Binomial using shrunk observed sample variance.' : forecast.dispersionMethod === 'RANGE_APPROXIMATION' ? 'Observed-range approximation.' : 'Poisson baseline; no stable over-dispersion signal was available.'}`,
+            `Count dispersion model: ${forecast.dispersionMethod === 'NEGATIVE_BINOMIAL' ? 'Negative Binomial using shrunk observed sample variance.' : 'Poisson baseline; no stable over-dispersion signal was available.'}`,
+            ...(forecast.priorOnly ? ['Prior-only statistical forecast; selections remain calculable.'] : []),
           ]
-        : ['No supported historical-statistics sample was found.'],
+        : ['No forecast mapping exists for this statistical market.'],
     };
   }
 
@@ -118,21 +118,16 @@ export class StatisticsMarketEngine {
     const mean = forecast.mean ?? forecast.totalMean;
     if (mean === undefined || !Number.isFinite(mean) || mean < 0) return null;
 
-
-    if (marketKey === 'TOTAL_CORNERS_ODD_EVEN' || marketKey === 'TOTAL_CARDS_ODD_EVEN') {
+    if (
+      marketKey === 'TOTAL_CORNERS_ODD_EVEN'
+      || marketKey === 'TOTAL_CARDS_ODD_EVEN'
+    ) {
       const distribution = this.countDistribution(mean, forecast.variance);
       const even = distribution.reduce(
         (sum, probability, count) => sum + (count % 2 === 0 ? probability : 0),
         0,
       );
       return key === 'EVEN' ? even : key === 'ODD' ? 1 - even : null;
-    }
-
-    if (marketKey === (PredictionMarket.POSSESSION_OVER_UNDER as string)) {
-      if (forecast.standardDeviation === undefined || selection.line === undefined) return null;
-      const z = (selection.line - mean) / Math.max(forecast.standardDeviation, 1);
-      const over = 1 - PredictionMathUtil.normalCdf(z);
-      return key.startsWith('OVER_') ? over : key.startsWith('UNDER_') ? 1 - over : null;
     }
 
     if (key.startsWith('OVER_')) {
@@ -144,11 +139,7 @@ export class StatisticsMarketEngine {
     return null;
   }
 
-  /**
-   * Negative Binomial is used only when observed variance remains above the
-   * Poisson mean after conservative shrinkage. Otherwise use Poisson.
-   * The final bucket carries the remaining tail so the distribution sums to 1.
-   */
+  /** Negative Binomial is used only when observed variance supports over-dispersion. */
   private countDistribution(
     mean: number,
     variance?: number,
@@ -194,7 +185,11 @@ export class StatisticsMarketEngine {
     return distribution;
   }
 
-  private countOverProbability(mean: number, variance: number | undefined, line: number): number {
+  private countOverProbability(
+    mean: number,
+    variance: number | undefined,
+    line: number,
+  ): number {
     if (!Number.isFinite(line)) return 0.5;
     const distribution = this.countDistribution(mean, variance);
     const lastUnderCount = Math.min(distribution.length - 2, Math.floor(line));
@@ -205,6 +200,4 @@ export class StatisticsMarketEngine {
     return PredictionMathUtil.clamp(1 - under, 0, 1);
   }
 }
-
-
 

@@ -230,3 +230,5 @@ export type SportsPlayerEventTotalsDocument = HydratedDocument<SportsPlayerEvent
 export const SportsPlayerEventTotalsSchema = SchemaFactory.createForClass(SportsPlayerEventTotals);
 SportsPlayerEventTotalsSchema.index({ competitionId: 1, seasonId: 1, playerId: 1 }, { unique: true });
 
+
+

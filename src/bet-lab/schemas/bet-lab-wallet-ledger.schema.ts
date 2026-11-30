@@ -64,3 +64,4 @@ BetLabWalletLedgerSchema.index(
   { unique: true },
 );
 BetLabWalletLedgerSchema.index({ ticketId: 1, createdAt: -1 });
+

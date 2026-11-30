@@ -194,6 +194,35 @@ describe('evaluateFixtureCoverage', () => {
 
 
 
+
+  it('keeps a committed immutable T-80 Grivit snapshot covered after later Sports fixture revisions', () => {
+    const input = completeInput();
+    input.currentFixtureSourceRevision = 5;
+    input.predictionDocument = {
+      ...predictionDocument,
+      fixtureSourceRevision: 5,
+      sourceRevisionFingerprint: 'sports-fingerprint-v5',
+    };
+    input.queue = {
+      status: 'COMPLETED',
+      modelVersion: '2XP-FOOTBALL-3.2.0',
+      sourceRevisionFingerprint: 'sports-fingerprint-v5',
+    };
+    input.oddsQuotes = (input.oddsQuotes ?? []).map((quote) => ({
+      ...quote,
+      fixtureSourceRevision: 4,
+      snapshotFrozen: true,
+      checkpointId: 'immutable-t80-checkpoint',
+      checkpointAt: new Date('2026-11-22T04:00:00.000Z'),
+    }));
+
+    const result = evaluateFixtureCoverage(input);
+
+    expect(result.predictionCovered).toBe(true);
+    expect(result.oddsCovered).toBe(true);
+    expect(result.issueCodes).not.toContain('GRIVIT_BASELINE_ODDS_SOURCE_REVISION_STALE');
+  });
+
   it('reports baseline-only predictions and prices as provisional without rejecting coverage', () => {
     const result = evaluateFixtureCoverage(completeInput());
 
@@ -263,3 +292,6 @@ describe('evaluateFixtureCoverage', () => {
     expect(result.issueCodes).not.toContain('PREDICTION_QUEUE_MISSING');
   });
 });
+
+
+

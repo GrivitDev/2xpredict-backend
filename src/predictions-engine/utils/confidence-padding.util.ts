@@ -12,3 +12,5 @@ export function padConfidence(value: unknown, _seed?: string): number {
   if (!Number.isFinite(parsed)) return 0;
   return Math.max(CONFIDENCE_MIN, Math.min(CONFIDENCE_MAX, Math.round(parsed)));
 }
+
+

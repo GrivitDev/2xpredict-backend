@@ -7,7 +7,7 @@ const makeFixture = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-describe('OddsWorkerService pricing output retries', () => {
+describe('OddsWorkerService durable T-80 checkpoint processing', () => {
   const makeService = () => {
     const service = Object.create(OddsWorkerService.prototype) as any;
     service.stopping = false;
@@ -17,14 +17,21 @@ describe('OddsWorkerService pricing output retries', () => {
     service.logger = { warn: jest.fn(), debug: jest.fn(), log: jest.fn(), error: jest.fn() };
     service.oddsService = { refreshFixture: jest.fn() };
     service.sportsRead = { getFixture: jest.fn() };
-    service.queue = {
-      markHeartbeat: jest.fn().mockResolvedValue(true),
-      markCompleted: jest.fn().mockResolvedValue(true),
-      markFailed: jest.fn().mockResolvedValue('RETRY'),
+    service.checkpointModel = {
+      updateOne: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue({ modifiedCount: 1 }) }),
+      findOne: jest.fn().mockReturnValue({ lean: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(null) }) }),
+      create: jest.fn().mockResolvedValue({}),
     };
-    service.enqueuePredictionRecalculationForFixture = jest.fn().mockResolvedValue(undefined);
     return service;
   };
+
+  const makeCheckpoint = (fixture: ReturnType<typeof makeFixture>) => ({
+    eventId: fixture.id,
+    checkpointId: 'checkpoint-1',
+    expectedKickoffAt: fixture.kickoffAt,
+    checkpointAt: new Date(fixture.kickoffAt.getTime() - 80 * 60 * 60_000),
+    status: 'PENDING',
+  });
 
   it('does not treat a zero-row result as successful pricing for an eligible fixture', async () => {
     const service = makeService();
@@ -34,16 +41,6 @@ describe('OddsWorkerService pricing output retries', () => {
     const outcome = await service.refreshFixtureWithOutcome(fixture);
 
     expect(outcome).toEqual({ status: 'NO_PRICE', priceCount: 0 });
-  });
-
-  it('acknowledges zero rows for a genuinely non-priceable fixture', async () => {
-    const service = makeService();
-    const fixture = makeFixture({ status: { state: 'CANCELLED', isFinal: false } });
-    service.oddsService.refreshFixture.mockResolvedValue(0);
-
-    const outcome = await service.refreshFixtureWithOutcome(fixture);
-
-    expect(outcome).toEqual({ status: 'UNPRICEABLE', priceCount: 0 });
   });
 
   it('accepts positive persisted price counts', async () => {
@@ -56,46 +53,52 @@ describe('OddsWorkerService pricing output retries', () => {
     expect(outcome).toEqual({ status: 'PRICED', priceCount: 3 });
   });
 
-  it('sends eligible zero-price queue jobs to the durable retry path', async () => {
+  it('retains an eligible zero-price checkpoint as a failed retryable checkpoint', async () => {
     const service = makeService();
     const fixture = makeFixture();
     service.sportsRead.getFixture.mockResolvedValue(fixture);
     service.oddsService.refreshFixture.mockResolvedValue(0);
-    const job = {
-      jobKey: 'odds-job-1',
-      scope: { fixtureId: fixture.id },
-      attempts: 1,
-      retryCount: 0,
-      maxAttempts: 20,
-    };
 
-    await service.processQueuedJob(job, 'odds-worker-1');
+    await service.processDueCheckpoint(makeCheckpoint(fixture));
 
-    expect(service.queue.markFailed).toHaveBeenCalledTimes(1);
-    const failure = service.queue.markFailed.mock.calls[0][2] as Error & { retryable?: boolean };
-    expect(failure.message).toContain('produced no price rows');
-    expect(failure.retryable).toBe(true);
-    expect(service.queue.markCompleted).not.toHaveBeenCalled();
-    expect(service.enqueuePredictionRecalculationForFixture).not.toHaveBeenCalled();
+    expect(service.oddsService.refreshFixture).toHaveBeenCalledWith(fixture.id, expect.any(Date));
+    expect(service.queueJobsFailed).toBe(1);
+    expect(service.lastQueueError).toContain('produced no price rows');
+    expect(service.checkpointModel.updateOne).not.toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'COMPLETE' }),
+      expect.anything(),
+    );
   });
 
-  it('completes a zero-price queue job for a cancelled fixture without retrying it', async () => {
+  it('reconciles a changed kickoff by scheduling a replacement checkpoint without pricing', async () => {
+    const service = makeService();
+    const fixture = makeFixture({ kickoffAt: new Date(Date.now() + 30 * 60 * 60_000) });
+    service.sportsRead.getFixture.mockResolvedValue(fixture);
+    const replacement = jest.fn().mockResolvedValue(true);
+    service.enqueueCheckpointJob = replacement;
+
+    await service.processDueCheckpoint({
+      ...makeCheckpoint(fixture),
+      expectedKickoffAt: new Date(fixture.kickoffAt.getTime() - 60 * 60_000),
+    });
+
+    expect(replacement).toHaveBeenCalledWith(fixture);
+    expect(service.oddsService.refreshFixture).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges cancelled fixtures without creating a price snapshot', async () => {
     const service = makeService();
     const fixture = makeFixture({ status: { state: 'CANCELLED', isFinal: false } });
     service.sportsRead.getFixture.mockResolvedValue(fixture);
-    service.oddsService.refreshFixture.mockResolvedValue(0);
-    const job = {
-      jobKey: 'odds-job-cancelled',
-      scope: { fixtureId: fixture.id },
-      attempts: 1,
-      retryCount: 0,
-      maxAttempts: 20,
-    };
 
-    await service.processQueuedJob(job, 'odds-worker-1');
+    await service.processDueCheckpoint(makeCheckpoint(fixture));
 
-    expect(service.queue.markCompleted).toHaveBeenCalledWith(job.jobKey, 'odds-worker-1');
-    expect(service.queue.markFailed).not.toHaveBeenCalled();
-    expect(service.enqueuePredictionRecalculationForFixture).not.toHaveBeenCalled();
+    expect(service.checkpointModel.updateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ eventId: fixture.id, status: { $ne: 'COMPLETE' } }),
+      expect.objectContaining({
+        $set: expect.objectContaining({ status: 'COMPLETE', selectionCount: 0 }),
+      }),
+    );
+    expect(service.oddsService.refreshFixture).not.toHaveBeenCalled();
   });
 });

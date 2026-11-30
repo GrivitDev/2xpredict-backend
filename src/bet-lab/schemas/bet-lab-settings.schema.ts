@@ -27,3 +27,4 @@ export class BetLabSettings {
 }
 
 export const BetLabSettingsSchema = SchemaFactory.createForClass(BetLabSettings);
+

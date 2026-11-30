@@ -27,6 +27,7 @@ import { BetLabWallet } from '../schemas/bet-lab-wallet.schema';
 import { BetLabEventService } from './bet-lab-event.service';
 import { BetLabWalletService } from './bet-lab-wallet.service';
 import { NotificationEventsService } from '../../notifications/in-app/notification-events.service';
+import { calculateBetLabTicketPayout } from '../utils/bet-lab-settlement-payout.util';
 
 /**
  * Integration boundary for the independent Settlement module.
@@ -145,6 +146,49 @@ export class BetLabSettlementAdapterService {
         }
 
         this.validateResolvedLegs(ticket.legs, input);
+
+        // Settlement is not allowed to supply an arbitrary return. Recompute the
+        // amount and final status from the ticket's immutable odds snapshots and
+        // the resolved leg outcomes before any wallet or ticket write occurs.
+        const resolvedByLegId = new Map<
+          string,
+          ApplyBetLabSettlementInput['resolvedLegs'][number]
+        >();
+        for (const leg of input.resolvedLegs) {
+          resolvedByLegId.set(String(leg.legId), leg);
+        }
+        let verifiedPayout: ReturnType<typeof calculateBetLabTicketPayout>;
+        try {
+          verifiedPayout = calculateBetLabTicketPayout(
+            Number(ticket.stake),
+            ticket.legs.map((leg) => {
+              const resolved = resolvedByLegId.get(String(leg.legId));
+              if (!resolved) {
+                throw new Error(`Missing resolved outcome for ticket leg ${String(leg.legId)}.`);
+              }
+              return {
+                eventId: leg.eventId,
+                status: resolved.status,
+                decimalOdds: leg.decimalOdds,
+                fixturePricingGroup: leg.fixturePricingGroup,
+                fixturePricingAdjustment: leg.fixturePricingAdjustment,
+              };
+            }),
+          );
+        } catch (error) {
+          throw new ConflictException(
+            `Ticket payout could not be verified against its stored odds snapshots: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        if (
+          verifiedPayout.grossReturn !== input.grossReturn ||
+          verifiedPayout.status !== input.ticketStatus
+        ) {
+          throw new ConflictException(
+            `Settlement payout mismatch. The ticket snapshot requires status ${verifiedPayout.status} and gross return ${verifiedPayout.grossReturn}.`,
+          );
+        }
+
         const wallet = await this.walletModel
           .findOne({ userId: ticket.userId })
           .session(session)
@@ -325,11 +369,14 @@ export class BetLabSettlementAdapterService {
   ): void {
     const expected = new Set(ticketLegs.map((leg) => leg.legId));
     const received = new Set<string>();
-    const allowedStatuses = new Set<string>(
-      Object.values(BetLabLegStatus).filter(
-        (status) => status !== BetLabLegStatus.OPEN,
-      ),
-    );
+    const allowedStatuses = new Set<string>([
+      BetLabLegStatus.WON,
+      BetLabLegStatus.LOST,
+      BetLabLegStatus.VOID,
+      BetLabLegStatus.PUSH,
+      BetLabLegStatus.HALF_WON,
+      BetLabLegStatus.HALF_LOST,
+    ]);
     for (const leg of input.resolvedLegs) {
       if (!leg.legId || !expected.has(leg.legId))
         throw new ConflictException(`Unknown ticket leg ${leg.legId}`);
@@ -350,5 +397,6 @@ export class BetLabSettlementAdapterService {
       );
   }
 }
+
 
 

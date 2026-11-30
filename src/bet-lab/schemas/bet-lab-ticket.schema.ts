@@ -18,7 +18,7 @@ export class BetLabTicket {
   @Prop({ required: true, trim: true, index: true })
   userId!: string;
 
-  @Prop({ required: true, unique: true, trim: true, immutable: true })
+  @Prop({ required: true, trim: true, immutable: true })
   ticketNumber!: string;
 
   @Prop({
@@ -96,10 +96,24 @@ export class BetLabTicket {
 }
 
 export const BetLabTicketSchema = SchemaFactory.createForClass(BetLabTicket);
+
+// Explicit schema index: the critical-index contract inspects Schema.indexes().
+// Keep uniqueness at the schema-index level so the contract and MongoDB agree.
+BetLabTicketSchema.index({ ticketNumber: 1 }, { unique: true });
+
 BetLabTicketSchema.index({ userId: 1, placedAt: -1 });
 BetLabTicketSchema.index({ userId: 1, status: 1, placedAt: -1 });
 BetLabTicketSchema.index({ visibleUntil: 1, status: 1 });
 BetLabTicketSchema.index({ userId: 1, idempotencyKey: 1 }, { unique: true });
 BetLabTicketSchema.index({ settlementId: 1, userId: 1 }, { sparse: true });
+// Supports settlement's existence check for open tickets containing a fixture leg.
+BetLabTicketSchema.index(
+  { 'legs.eventId': 1, status: 1 },
+  { name: 'idx_bet_lab_ticket_leg_event_status' },
+);
+
+
+
+
 
 

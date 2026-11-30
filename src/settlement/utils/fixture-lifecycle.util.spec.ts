@@ -41,3 +41,4 @@ describe('Sports settlement fixture lifecycle', () => {
     expect(isSportsFixtureInProgress({} as any)).toBe(false);
   });
 });
+

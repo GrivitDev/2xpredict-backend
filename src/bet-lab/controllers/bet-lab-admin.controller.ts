@@ -35,8 +35,8 @@ export class BetLabAdminController {
   }
 
   @Get('monitor')
-  getMonitor() {
-    return this.monitorService.getOverview();
+  getMonitor(@Query('refresh') refresh?: string) {
+    return this.monitorService.getOverview(refresh === 'true');
   }
 
   @Get('events')
@@ -44,3 +44,4 @@ export class BetLabAdminController {
     return this.monitorService.getRecentEvents(query.limit);
   }
 }
+

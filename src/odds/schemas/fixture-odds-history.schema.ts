@@ -52,3 +52,5 @@ FixtureOddsHistorySchema.index(
   { expiresAt: 1 },
   { expireAfterSeconds: 0, name: 'ttl_fixture_odds_history_expiry' },
 );
+
+

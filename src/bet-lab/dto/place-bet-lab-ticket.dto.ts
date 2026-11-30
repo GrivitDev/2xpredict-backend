@@ -43,3 +43,4 @@ export class PlaceBetLabTicketDto {
   idempotencyKey!: string;
 }
 
+

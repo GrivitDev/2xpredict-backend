@@ -422,7 +422,7 @@ export class OddsMonitorService
         severity: Number(worker.consecutivePartialFailureCycles ?? 0) >= 2
           ? 'CRITICAL'
           : 'WARNING',
-        message: 'One or more Grivit fixture calculations failed and will be revisited by the inventory sweep or source-change queue.',
+        message: 'One or more Grivit fixture calculations failed and will be revisited by the inventory sweep or the Odds-owned checkpoint queue.',
         count: Number(worker.lastFailedCount ?? 0),
         details: {
           consecutivePartialFailureCycles: Number(
@@ -551,7 +551,7 @@ export class OddsMonitorService
       alerts.push({
         code: 'ODDS_PRICING_QUEUE_MONITOR_UNAVAILABLE',
         severity: 'WARNING',
-        message: 'The monitor could not inspect the durable Odds source-change pricing queue.',
+        message: 'The monitor could not inspect the durable Grivit checkpoint queue.',
         details: { error: pricingQueue.error ?? null },
       });
     } else {
@@ -576,7 +576,7 @@ export class OddsMonitorService
         alerts.push({
           code: 'ODDS_PRICING_QUEUE_QUARANTINED_JOBS',
           severity: 'WARNING',
-          message: 'One or more Odds source-change pricing jobs have been quarantined and require inspection.',
+          message: 'One or more Grivit checkpoint jobs have been quarantined and require inspection.',
           count: quarantinedCount,
         });
       }
@@ -584,7 +584,7 @@ export class OddsMonitorService
         alerts.push({
           code: 'ODDS_PRICING_QUEUE_FAILED_JOBS',
           severity: 'WARNING',
-          message: 'One or more Odds source-change pricing jobs remain in FAILED state.',
+          message: 'One or more Grivit checkpoint jobs remain in FAILED state.',
           count: failedQueueCount,
         });
       }
@@ -592,7 +592,7 @@ export class OddsMonitorService
         alerts.push({
           code: 'ODDS_PRICING_QUEUE_BACKLOG_CRITICAL',
           severity: 'CRITICAL',
-          message: 'Due Odds source-change pricing jobs have remained pending for at least 15 minutes.',
+          message: 'Due Grivit checkpoint jobs have remained pending for at least 15 minutes.',
           count: duePendingCount,
           details: { oldestDuePendingAgeMs },
         });
@@ -600,7 +600,7 @@ export class OddsMonitorService
         alerts.push({
           code: 'ODDS_PRICING_QUEUE_BACKLOG',
           severity: 'WARNING',
-          message: 'Due Odds source-change pricing jobs are accumulating.',
+          message: 'Due Grivit checkpoint jobs are accumulating.',
           count: duePendingCount,
           details: { oldestDuePendingAgeMs },
         });
@@ -1207,4 +1207,6 @@ export class OddsMonitorService
     return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
   }
 }
+
+
 

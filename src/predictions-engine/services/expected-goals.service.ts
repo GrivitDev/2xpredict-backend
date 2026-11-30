@@ -247,8 +247,8 @@ export class ExpectedGoalsService {
     };
   }
 
-  /** Mirrors Odds' observed team-specific period-share method.
-   * A minimum of four completed fixtures is required before a split is trusted.
+  /** Uses any available completed Summary/fixture period observations.
+   * Sparse splits are regularized by the configured period-share fallback.
    */
   private periodShare(
     fixtures: PredictionFixtureCore[],
@@ -270,7 +270,7 @@ export class ExpectedGoalsService {
       const firstHalfGoals = periodOne.reduce((total, item) => total + Number(item.score || 0), 0);
       observations.push(PredictionMathUtil.clamp(firstHalfGoals / Number(fullTime), 0.05, 0.95));
     }
-    if (observations.length < 4) return { share: null, samples: observations.length };
+    if (observations.length < 1) return { share: null, samples: 0 };
     const average = observations.reduce((total, value) => total + value, 0) / observations.length;
     return { share: PredictionMathUtil.clamp(average, 0.32, 0.60), samples: observations.length };
   }
@@ -379,5 +379,7 @@ export class ExpectedGoalsService {
     return base * (1 - weight) + observed * weight;
   }
 }
+
+
 
 

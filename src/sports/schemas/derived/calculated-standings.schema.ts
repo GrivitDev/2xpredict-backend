@@ -48,3 +48,5 @@ SportsCalculatedStandingsSchema.index({
   seasonId: 1,
   'entries.position': 1,
 });
+
+

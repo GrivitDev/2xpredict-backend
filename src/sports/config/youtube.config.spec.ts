@@ -24,3 +24,5 @@ describe('YouTube highlight league ranking', () => {
     expect(getYoutubeLeaguePriority('unknown.league')).toBe(1);
   });
 });
+
+

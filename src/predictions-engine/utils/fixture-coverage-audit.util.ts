@@ -52,6 +52,9 @@ export interface FixtureCoverageAuditInput {
     calculationVersion?: string;
     fixtureSourceRevision?: number;
     sourceDataHash?: string;
+    checkpointId?: string;
+    checkpointAt?: Date | string;
+    snapshotFrozen?: boolean;
   }>;
   maximumDecimalOdds: number;
 }
@@ -347,6 +350,7 @@ export function evaluateFixtureCoverage(
     const staleOdds = usableQuotes.some(
       (quote) =>
         Boolean(quote)
+        && quote?.snapshotFrozen !== true
         && Number(quote?.fixtureSourceRevision ?? -1)
           !== input.currentFixtureSourceRevision,
     );
@@ -404,3 +408,5 @@ export function evaluateFixtureCoverage(
     issueCodes: [...new Set(issues)],
   };
 }
+
+

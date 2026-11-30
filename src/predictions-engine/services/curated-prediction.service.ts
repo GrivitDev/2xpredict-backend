@@ -45,6 +45,7 @@ interface CuratedSelectionCandidate {
   selectionName: string;
   probability: number;
   confidence: number;
+  evidenceConfidence: number;
   decimalOdds?: number;
   fairOdds?: number;
   priceType?: 'PROVIDER' | 'ESTIMATED';
@@ -386,6 +387,7 @@ export class CuratedPredictionService {
       for (const selection of prediction.selections ?? []) {
         const probability = Number(selection.probability);
         const confidence = Number(selection.confidence);
+        const evidenceConfidence = Number(selection.evidenceConfidence);
         const marketPredictionId = String(
           selection.marketPredictionId ?? '',
         ).trim();
@@ -410,8 +412,10 @@ export class CuratedPredictionService {
           probability < config.minimumProbability ||
           probability >= 1 ||
           !Number.isFinite(confidence) ||
-          confidence < config.minimumConfidence ||
           confidence > PREDICTION_ENGINE_CONFIG.model.maximumConfidence ||
+          !Number.isFinite(evidenceConfidence) ||
+          evidenceConfidence < config.minimumEvidenceConfidence ||
+          evidenceConfidence > PREDICTION_ENGINE_CONFIG.model.maximumConfidence ||
           selection.predictionReady !== true ||
           !validPriceType ||
           !Number.isFinite(offeredOdds) ||
@@ -422,7 +426,7 @@ export class CuratedPredictionService {
           !toSelectionText(selection.oddsCalculationMethod)
         ) {
           throw new BadRequestException(
-            'A curated selection must meet the final market-probability and confidence thresholds and retain a fresh, valid Odds-module quote.',
+            'A curated selection must meet the final probability and uncapped evidence-confidence thresholds and retain a fresh, valid Odds-module quote.',
           );
         }
       }
@@ -472,6 +476,10 @@ export class CuratedPredictionService {
         const currentConfidence = Number(
           isRecord(current) ? current.confidence : undefined,
         );
+        const currentEvidenceConfidence = Number(
+          isRecord(current) ? current.evidenceConfidence : undefined,
+        );
+        const snapshotEvidenceConfidence = Number(selection.evidenceConfidence);
         const currentOdds = Number(isRecord(current) ? current.decimalOdds : undefined);
         const currentOddsUpdatedAt = asDate(isRecord(current) ? current.oddsUpdatedAt : undefined);
         const snapshotProbability = Number(selection.probability);
@@ -500,7 +508,9 @@ export class CuratedPredictionService {
           currentProbability >= 1 ||
           !Number.isFinite(currentConfidence) ||
           Math.abs(currentConfidence - snapshotConfidence) > 0.000001 ||
-          currentConfidence < config.minimumConfidence ||
+          !Number.isFinite(currentEvidenceConfidence) ||
+          Math.abs(currentEvidenceConfidence - snapshotEvidenceConfidence) > 0.000001 ||
+          currentEvidenceConfidence < config.minimumEvidenceConfidence ||
           currentConfidence > PREDICTION_ENGINE_CONFIG.model.maximumConfidence ||
           (currentPriceType !== 'PROVIDER' && currentPriceType !== 'ESTIMATED') ||
           currentPriceType !== snapshotPriceType ||
@@ -665,6 +675,7 @@ export class CuratedPredictionService {
         const selection = value;
         const probability = Number(selection.probability);
         const confidence = Number(selection.confidence ?? 0);
+        const evidenceConfidence = Number(selection.evidenceConfidence ?? Number.NaN);
         const rawDataQuality = Number(selection.dataQuality ?? 0);
         const dataQuality = Number.isFinite(rawDataQuality)
           ? Math.max(0, Math.min(1, rawDataQuality))
@@ -721,8 +732,10 @@ export class CuratedPredictionService {
           probability < config.minimumProbability ||
           probability >= 1 ||
           !Number.isFinite(confidence) ||
-          confidence < config.minimumConfidence ||
           confidence > PREDICTION_ENGINE_CONFIG.model.maximumConfidence ||
+          !Number.isFinite(evidenceConfidence) ||
+          evidenceConfidence < config.minimumEvidenceConfidence ||
+          evidenceConfidence > PREDICTION_ENGINE_CONFIG.model.maximumConfidence ||
           !marketPredictionId ||
           !marketKey ||
           !selectionKey ||
@@ -771,6 +784,7 @@ export class CuratedPredictionService {
             toSelectionText(selection.selectionName) ?? selectionKey,
           probability,
           confidence,
+          evidenceConfidence,
           ...(offeredOdds !== undefined ? { decimalOdds: offeredOdds } : {}),
           ...(fairOdds !== undefined &&
           Number.isFinite(fairOdds) &&
@@ -973,7 +987,7 @@ export class CuratedPredictionService {
           created: false,
           reason: ranked.length
             ? 'NO_COMPATIBLE_ELIGIBLE_SELECTION'
-            : 'NO_SELECTION_PASSED_PROBABILITY_CONFIDENCE_ODDS_READINESS_AND_FRESHNESS',
+            : 'NO_SELECTION_PASSED_PROBABILITY_EVIDENCE_CONFIDENCE_ODDS_READINESS_AND_FRESHNESS',
           availableMarkets: ranked.length,
           eligibleSelections: candidates.length,
         });
@@ -1020,7 +1034,7 @@ export class CuratedPredictionService {
           retentionExpiresAt: primarySelection.retentionExpiresAt ?? null,
           diagnostics: [
             `Frozen ${selected.length} distinct, compatible market selection(s) at the first qualifying curated refresh.`,
-            `Eligibility: final market probability (with calibration applied when active) >= ${(config.minimumProbability * 100).toFixed(0)}%; evidence confidence >= ${config.minimumConfidence}/98; explicit final market selection; fresh Odds-module quote >= ${PREDICTION_ENGINE_CONFIG.selectionEligibility.minimumDecimalOdds.toFixed(2)}.`,
+            `Eligibility: final market probability (with calibration applied when active) >= ${(config.minimumProbability * 100).toFixed(0)}%; uncapped evidence confidence >= ${config.minimumEvidenceConfidence}/98; explicit final market selection; fresh Odds-module quote >= ${PREDICTION_ENGINE_CONFIG.selectionEligibility.minimumDecimalOdds.toFixed(2)}.`,
             hasMultipleMarkets
               ? 'These are independent recommendations for the same fixture, not a combined bet. Legacy probability/odds fields represent only the highest-safety primary selection.'
               : 'The record contains one market recommendation; probability and odds fields correspond to that selection.',
@@ -1088,7 +1102,7 @@ export class CuratedPredictionService {
             $set: {
               status: 'CANCELLED',
               diagnostics: [
-                'AUTO_WITHDRAWN_NO_CURRENT_MARKET_SET: No current Pick Center selection passed the configured probability, confidence, and market-identifier requirements.',
+                'AUTO_WITHDRAWN_NO_CURRENT_MARKET_SET: No current Pick Center selection passed the configured final-probability, evidence-confidence, and market-identifier requirements.',
               ],
             },
           },
@@ -1144,6 +1158,7 @@ export class CuratedPredictionService {
         fixtureHorizon: `rolling ${config.horizonHours} hours before kickoff; pre-match fixtures only`,
         minimumProbability: config.minimumProbability,
         minimumConfidence: config.minimumConfidence,
+        minimumEvidenceConfidence: config.minimumEvidenceConfidence,
         minimumDataQuality: config.minimumDataQuality,
         minimumSafetyScore: config.minimumSafetyScore,
         minimumDecimalOdds:
@@ -1155,7 +1170,7 @@ export class CuratedPredictionService {
         requireValidStoredOdds: true,
         dataQualityAndSafetyAreHardGates: false,
         pickCenterRankingUsed: true,
-        calibrationUsedWhenAvailable: false,
+        calibrationUsedWhenAvailable: true,
         probabilityCombination:
           'Pick Center probabilities are reused; no new predictions are calculated',
         originalPublishedSelectionsPreserved: true,
@@ -1165,5 +1180,7 @@ export class CuratedPredictionService {
     };
   }
 }
+
+
 
 

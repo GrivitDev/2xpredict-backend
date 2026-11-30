@@ -8,32 +8,21 @@ import { FOOTBALL_MARKET_CATALOG } from '../../odds/catalog/football-market-cata
  * now uses ranked per-fixture market limits defined below.
  */
 const CURATED_VISITOR_MARKET_KEYS = [
-  'SECOND_HALF_GOALS_OVER_UNDER',
-  'BOTH_TEAMS_TO_SCORE_SECOND_HALF',
-  'TOTAL_CORNERS_OVER_UNDER',
-] as const;
-
-/** Curated Free expands the Visitor set to fifteen market groups. */
-const CURATED_FREE_MARKET_KEYS = [
-  ...CURATED_VISITOR_MARKET_KEYS,
   'MATCH_RESULT',
   'DOUBLE_CHANCE',
-  'GOALS_OVER_UNDER',
   'BOTH_TEAMS_TO_SCORE',
 ] as const;
 
-/** Curated Regular expands the Free set to thirty-two market groups. */
+/** Curated Free adds the core total-goals market. */
+const CURATED_FREE_MARKET_KEYS = [
+  ...CURATED_VISITOR_MARKET_KEYS,
+  'GOALS_OVER_UNDER',
+] as const;
+
+/** Curated Regular exposes the complete five-market v1 catalogue. */
 const CURATED_REGULAR_MARKET_KEYS = [
   ...CURATED_FREE_MARKET_KEYS,
   'DRAW_NO_BET',
-  'HOME_TEAM_GOALS_OVER_UNDER',
-  'AWAY_TEAM_GOALS_OVER_UNDER',
-  'HALF_TIME_RESULT',
-  'SECOND_HALF_RESULT',
-  'ASIAN_HANDICAP',
-  'TOTAL_SHOTS_ON_TARGET_OVER_UNDER',
-  'TOTAL_YELLOW_CARDS_OVER_UNDER',
-  'TOTAL_FOULS_OVER_UNDER',
 ] as const;
 
 /** Only priceable canonical market groups can be exposed to active predictions. */
@@ -66,8 +55,8 @@ const validateMarketTier = (
 };
 
 validateMarketTier('Curated Visitor', CURATED_VISITOR_MARKET_KEYS, 3);
-validateMarketTier('Curated Free', CURATED_FREE_MARKET_KEYS, 7);
-validateMarketTier('Curated Regular', CURATED_REGULAR_MARKET_KEYS, 16);
+validateMarketTier('Curated Free', CURATED_FREE_MARKET_KEYS, 4);
+validateMarketTier('Curated Regular', CURATED_REGULAR_MARKET_KEYS, 5);
 
 export const PREDICTION_MARKET_FAMILY_BY_KEY: ReadonlyMap<
   string,
@@ -100,9 +89,9 @@ export const PREDICTION_ACCESS_CONFIG = {
   /** Pick Center exposes the highest-ranked distinct market groups per fixture. */
   marketVisibility: {
     anonymous: { limit: 3, diversity: 'LIMITED' },
-    free: { limit: 7, diversity: 'LIMITED' },
-    regular: { limit: 16, diversity: 'EXPANDED' },
-    vip: { limit: 48, diversity: 'FULL' },
+    free: { limit: 4, diversity: 'LIMITED' },
+    regular: { limit: 5, diversity: 'EXPANDED' },
+    vip: { limit: 5, diversity: 'FULL' },
     premium: { limit: null, diversity: 'FULL' },
   } satisfies Record<
     PredictionAccessPlan,
@@ -113,31 +102,19 @@ export const PREDICTION_ACCESS_CONFIG = {
     anonymous: {
       limit: 3,
       marketKeys: CURATED_VISITOR_MARKET_KEYS,
-      families: [MarketFamily.PERIOD, MarketFamily.STATISTICS],
+      families: [MarketFamily.RESULT, MarketFamily.GOALS],
       diversity: 'LIMITED',
     },
     free: {
-      limit: 7,
+      limit: 4,
       marketKeys: CURATED_FREE_MARKET_KEYS,
-      families: [
-        MarketFamily.RESULT,
-        MarketFamily.GOALS,
-        MarketFamily.PERIOD,
-        MarketFamily.STATISTICS,
-      ],
+      families: [MarketFamily.RESULT, MarketFamily.GOALS],
       diversity: 'LIMITED',
     },
     regular: {
-      limit: 16,
+      limit: 5,
       marketKeys: CURATED_REGULAR_MARKET_KEYS,
-      families: [
-        MarketFamily.RESULT,
-        MarketFamily.GOALS,
-        MarketFamily.PERIOD,
-        MarketFamily.STATISTICS,
-        MarketFamily.HANDICAP,
-        MarketFamily.EVENTS,
-      ],
+      families: [MarketFamily.RESULT, MarketFamily.GOALS],
       diversity: 'EXPANDED',
     },
     vip: {
@@ -228,3 +205,5 @@ export const PREDICTION_ACCESS_CONFIG = {
     premium: 4,
   } satisfies Record<PredictionAccessPlan, number>,
 } as const;
+
+

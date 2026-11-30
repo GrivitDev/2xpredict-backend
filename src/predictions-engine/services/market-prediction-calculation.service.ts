@@ -13,6 +13,7 @@ import { PredictionMarket } from '../enums/prediction-market.enum';
 import { PredictionSource } from '../enums/prediction-source.enum';
 import { MarketModel } from '../enums/market-model.enum';
 import { PredictionMathUtil } from '../utils/prediction-math.util';
+import { PredictionDecisionUtil } from '../utils/prediction-decision.util';
 import { PREDICTION_ENGINE_CONFIG } from '../config/prediction-engine.config';
 import { expandMarketSelections } from '../utils/market-selection.util';
 import { PredictionConfidenceService } from './prediction-confidence.service';
@@ -179,51 +180,6 @@ export class MarketPredictionCalculationService {
       ? { ...definition, lines: mergedLines }
       : definition;
     let selections = expandMarketSelections(oddsAwareDefinition, input.context);
-    if (definition.pricingEnabled === false) {
-      const disabledNote = definition.notes ?? 'The canonical Odds catalogue has disabled pricing for this market until its required Sports evidence is available.';
-      const disabledSelections = selections.map((selection) => ({
-        key: selection.key,
-        jsonVariable: selection.jsonVariable,
-        fullName: selection.fullName,
-        abbreviation: selection.abbreviation,
-        line: selection.line,
-        handicap: selection.handicap,
-        subjectId: selection.subjectId,
-        subjectName: selection.subjectName,
-        probability: null,
-        rawProbability: null,
-        probabilityPercent: null,
-        fairOdds: null,
-        confidence: null,
-        evidenceConfidence: null,
-        dataQuality: 0,
-        decimalOdds: null,
-        bookmakerOdds: null,
-        oddsPredictionReady: false,
-        status: PredictionStatus.UNAVAILABLE,
-        sources: [],
-        calculationMethod: 'Market intentionally disabled by the canonical Odds catalogue.',
-        diagnostics: [disabledNote, ...(definition.requiredData?.length ? [`Required Sports evidence: ${definition.requiredData.join(', ')}.`] : [])],
-        isFinalSelection: false,
-        recommendationEligible: false,
-      }));
-      return {
-        marketKey: definition.key,
-        marketName: definition.fullName,
-        marketAbbreviation: definition.abbreviation,
-        family: definition.family,
-        period: definition.period,
-        model: definition.model,
-        status: PredictionStatus.UNAVAILABLE,
-        selections: disabledSelections,
-        sources: [],
-        calculationMethod: 'Pricing disabled pending required normalized Sports evidence.',
-        unavailableReason: disabledNote,
-        diagnostics: [disabledNote, ...(definition.requiredData?.length ? [`Required Sports evidence: ${definition.requiredData.join(', ')}.`] : [])],
-        dataQuality: 0,
-      };
-    }
-
     // Expected Goals always supplies a regularized baseline, including PRIOR_ONLY.
     // Keep that baseline usable while evidence level and confidence communicate
     // how much supporting information was actually available. Live period markets
@@ -343,9 +299,9 @@ export class MarketPredictionCalculationService {
           : oddsAdjustedProbabilities.has(output.selection.key)
             ? oddsAdjustedProbabilities.get(output.selection.key)!
             : modelProbability;
-        // An estimated price is a value source, not independent evidence. Only
-        // direct provider prices (or a real 1X2 market baseline already present
-        // in the model input) can increase the confidence odds signal.
+        // Grivit prices are useful pricing context but are not independent model
+        // evidence. Direct external-provider quotes and the complete 1X2 baseline
+        // remain the only inputs counted by the confidence odds signal.
         const hasUsableMarketOdds = Boolean(
           providerPrice?.priceType === 'PROVIDER'
           || (input.marketOdds && definition.model === MarketModel.SCORE_MATRIX),
@@ -366,11 +322,17 @@ export class MarketPredictionCalculationService {
         const sources = [...output.source];
         if (providerPrice) sources.push(providerPrice.source);
         if (
-          probability !== null &&
-          input.marketOdds &&
-          definition.model === MarketModel.SCORE_MATRIX
+          probability !== null
+          && input.marketOdds
+          && definition.model === MarketModel.SCORE_MATRIX
         ) {
-          sources.push(PredictionSource.PROVIDER_ODDS);
+          if (input.marketOdds.source === 'GRIVIT_MODEL') {
+            sources.push(PredictionSource.ESTIMATED_ODDS);
+          } else if (input.marketOdds.source === 'STORED_PROVIDER') {
+            sources.push(PredictionSource.PROVIDER_ODDS);
+          } else {
+            sources.push(PredictionSource.ESTIMATED_ODDS, PredictionSource.PROVIDER_ODDS);
+          }
         }
         return {
           key: output.selection.key,
@@ -420,9 +382,11 @@ export class MarketPredictionCalculationService {
           // A valid probability remains a calculated prediction even when
           // confidence is low. Confidence is metadata, not a calculation gate;
           // Slip Center may apply its own product-specific quality requirements.
+          // A model probability is a calculated prediction even when a matching
+          // Odds quote is temporarily absent. Exact quote readiness is enforced
+          // separately when the engine chooses a final recommendation.
           status:
             probability === null || !confidenceResult
-              || (!providerPrice && definition.key !== PredictionMarket.MATCH_RESULT)
               ? PredictionStatus.UNAVAILABLE
               : PredictionStatus.CALCULATED,
           sources: [...new Set(sources)],
@@ -436,7 +400,7 @@ export class MarketPredictionCalculationService {
             ...(!providerPrice
               ? definition.key === PredictionMarket.MATCH_RESULT
                 ? ['Baseline Match Result probability was calculated independently of Odds. The price can be attached when Odds calculation becomes available.']
-                : ['No valid Odds-module quote is ready for this exact market, selection, and line; this non-baseline market remains unavailable until its price is available.']
+                : ['The probability was calculated from the Sports model, but no current Grivit/provider quote is ready for this exact selection and line; it cannot be selected as a final priced recommendation yet.']
               : []),
             ...(providerPrice?.priceType === 'PROVIDER' &&
             !oddsAdjustedProbabilities.has(output.selection.key) &&
@@ -552,11 +516,15 @@ export class MarketPredictionCalculationService {
       }
     }
 
-    // The baseline 1X2 market always chooses one model outcome, even before
-    // Odds has produced a price. Other markets retain their exact-price checks.
+    // Every market keeps its model probabilities. The final recommendation is
+    // selected only when that exact selection also has a current Odds-module price.
     const isBaselineResultMarket = definition.key === PredictionMarket.MATCH_RESULT;
+    // All 51 canonical markets are calculated for model coverage. Only the
+    // five markets approved by the Prediction catalogue may produce a final
+    // selection for Pick Center or other recommendation products.
     const finalCandidates = selectionResults.filter((selection) =>
-      selection.status === PredictionStatus.CALCULATED
+      definition.pricingEnabled !== false
+      && selection.status === PredictionStatus.CALCULATED
       && selection.probability !== null
       && Number.isFinite(Number(selection.probability))
       && Number(selection.probability) > 0
@@ -569,45 +537,11 @@ export class MarketPredictionCalculationService {
         && Number(selection.decimalOdds) <= PREDICTION_ENGINE_CONFIG.selectionEligibility.maximumDecimalOdds
       )),
     );
-    const sourceScore = (selection: SelectionPredictionResult): number => {
-      if (selection.priceType === 'PROVIDER' && selection.oddsBasis === 'BOOKMAKER_ONLY') return 1;
-      if (selection.priceType === 'PROVIDER') return 0.82;
-      if (selection.oddsBasis === 'BOOKMAKER_PLUS_HISTORY') return 0.68;
-      if (selection.oddsBasis === 'HISTORICAL_ONLY') return 0.54;
-      return 0.38;
-    };
-    const finalScore = (selection: SelectionPredictionResult): number => {
-      const probability = Number(selection.probability ?? 0); // calibrated when reliable history exists
-      const confidence = Math.max(0, Math.min(98, Number(selection.evidenceConfidence ?? selection.confidence ?? 0))) / 98;
-      const quality = Math.max(0, Math.min(1, Number(selection.dataQuality ?? 0)));
-      const calibrationReliability = Math.max(0, Math.min(1, Number(selection.calibrationReliability ?? 0.5)));
-      const samples = Math.max(0, Number(selection.calibrationSampleSize ?? 0));
-      const calibrationSupport = samples >= PREDICTION_ENGINE_CONFIG.calibration.minimumSettledSamples
-        ? calibrationReliability * (samples / (samples + 30))
-        : 0.5; // neutral when history is sparse; active evidence remains relevant even if correction is tiny
-      const independentEvidence = input.expectedGoals.evidenceLevel === 'STRONG'
-        ? 1
-        : input.expectedGoals.evidenceLevel === 'DEVELOPING'
-          ? 0.65
-          : input.expectedGoals.evidenceLevel === 'LIMITED'
-            ? 0.30
-            : 0;
-      const providerValue = selection.priceType === 'PROVIDER' && Number.isFinite(Number(selection.expectedValue))
-        ? Math.max(0, Math.min(1, Number(selection.expectedValue) / 0.5))
-        : 0;
-      // Safety leads; calibration and evidence are meaningful inputs. Decimal
-      // odds have no arbitrary upper bound: every Odds-ready price >= 1.01 may win
-      // if it is the safest calculated outcome in this market.
-      return probability * 0.42
-        + confidence * 0.16
-        + quality * 0.15
-        + sourceScore(selection) * 0.10
-        + calibrationSupport * 0.14
-        + independentEvidence * 0.02
-        + providerValue * 0.01;
-    };
+    const decisionScore = (selection: SelectionPredictionResult): number =>
+      PredictionDecisionUtil.score(selection, input.expectedGoals.evidenceLevel,
+        PREDICTION_ENGINE_CONFIG.calibration.minimumSettledSamples);
     const rankedCandidates = [...finalCandidates].sort((a, b) =>
-      finalScore(b) - finalScore(a)
+      decisionScore(b) - decisionScore(a)
       || Number(b.probability ?? 0) - Number(a.probability ?? 0)
       || Number(b.dataQuality ?? 0) - Number(a.dataQuality ?? 0)
       || String(a.key).localeCompare(String(b.key)),
@@ -615,7 +549,7 @@ export class MarketPredictionCalculationService {
     const finalKey = rankedCandidates[0]?.key;
     const finalSelections = selectionResults.map((selection) => {
       const isFinalSelection = finalKey !== undefined && selection.key === finalKey;
-      const safetyScore = Number(finalScore(selection).toFixed(6));
+      const safetyScore = Number(decisionScore(selection).toFixed(6));
       const diagnostics = [...(selection.diagnostics ?? [])];
       if (isFinalSelection) {
         diagnostics.push(!selection.priceType
@@ -637,9 +571,18 @@ export class MarketPredictionCalculationService {
         diagnostics,
       };
     });
-    const status = finalKey === undefined
-      ? PredictionStatus.UNAVAILABLE
-      : PredictionStatus.CALCULATED;
+    const hasCalculatedForecast = selectionResults.some((selection) =>
+      selection.status === PredictionStatus.CALCULATED
+      && selection.probability !== null
+      && Number.isFinite(Number(selection.probability))
+      && Number(selection.probability) > 0
+      && Number(selection.probability) < 1,
+    );
+    const inactiveForecastCalculated =
+      definition.pricingEnabled === false && hasCalculatedForecast;
+    const status = finalKey !== undefined || inactiveForecastCalculated
+      ? PredictionStatus.CALCULATED
+      : PredictionStatus.UNAVAILABLE;
     const allSources = [
       ...new Set(finalSelections.flatMap((selection) => selection.sources)),
     ];
@@ -654,13 +597,16 @@ export class MarketPredictionCalculationService {
       selections: finalSelections,
       sources: allSources,
       calculationMethod: engine.calculationMethod,
-      unavailableReason: finalKey === undefined
+      unavailableReason: status === PredictionStatus.UNAVAILABLE
         ? isBaselineResultMarket
           ? 'The independent model did not return a valid Match Result probability.'
           : 'No calculated selection with an explicitly Odds-ready quote was available for this market.'
         : engine.unavailableReason,
       diagnostics: [
         ...engine.diagnostics,
+        ...(inactiveForecastCalculated
+          ? ['The forecast was calculated for market-engine coverage; this market is not approved for final prediction pricing or Pick Center publication.']
+          : []),
         ...(definition.notes ? [definition.notes] : []),
       ],
       dataQuality: engine.dataQuality,
@@ -669,9 +615,9 @@ export class MarketPredictionCalculationService {
 
 
   /**
-   * Blend complete, mutually exclusive market groups with de-vigged provider
-   * prices. Partial market quotes are not normalized: a subset must not be
-   * misrepresented as a complete outcome distribution.
+   * Blend complete, mutually exclusive market groups with de-vigged Grivit or
+   * external-provider prices. Partial quote groups are never normalized as if
+   * they were a complete outcome distribution.
    */
   private blendCompleteProviderMarketOdds(
     definition: MarketDefinition,
@@ -742,7 +688,7 @@ export class MarketPredictionCalculationService {
     for (const group of groups.values()) {
       if (group.length < 2) continue;
       // Blend only if every outcome in this exact mutually exclusive group has
-      // a valid Odds-module price. Missing prices never become implied outcomes.
+      // a current Grivit/provider price. Missing prices never become outcomes.
       if (group.some((output) => !prices.has(output.selection.key))) continue;
       const groupPrices = group.map((output) => prices.get(output.selection.key));
       if (groupPrices.some((price) =>
@@ -855,17 +801,4 @@ export class MarketPredictionCalculationService {
     return adjusted;
   }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
 

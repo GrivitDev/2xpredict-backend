@@ -41,6 +41,25 @@ export class PredictionQueue {
   @Prop({ type: Date })
   completedAt?: Date;
 
+  /** Immutable scheduled market-generation checkpoint (kickoff minus 72 hours). */
+  @Prop({ type: Date, index: true })
+  predictionCheckpointAt?: Date;
+
+  /** Grivit pricing checkpoint expected by this prediction job (kickoff minus 80 hours). */
+  @Prop({ type: Date })
+  oddsCheckpointAt?: Date;
+
+  /** Committed Grivit checkpoint identity consumed by the prediction run. */
+  @Prop({ type: String, trim: true })
+  oddsCheckpointId?: string;
+
+  /** Set once the fixture has received its immutable prediction generation. */
+  @Prop({ type: Date })
+  generatedAt?: Date;
+
+  @Prop({ type: String, trim: true })
+  generatedRunId?: string;
+
   /** Same expiry deadline as the retained Sports fixture. */
   @Prop({ type: Date })
   retentionExpiresAt?: Date;
@@ -108,21 +127,34 @@ export class PredictionQueue {
   @Prop({ type: String, trim: true })
   sourceChangeEventId?: string;
 }
+
 export type PredictionQueueDocument = HydratedDocument<PredictionQueue>;
+
 export const PredictionQueueSchema =
   SchemaFactory.createForClass(PredictionQueue);
+
+/**
+ * Supports the worker's due-job scan and its priority/fixture-date ordering.
+ * predictionCheckpointAt remains individually indexed above for checkpoint
+ * filtering, rather than interrupting the due-work compound index ordering.
+ */
 PredictionQueueSchema.index({
   status: 1,
   availableAt: 1,
   priority: -1,
   fixtureDate: 1,
 });
+
 PredictionQueueSchema.index({ status: 1, fixtureDate: 1 });
+
+// Supports bounded stale-lease recovery, including legacy rows that fall back
+// to the collection's timestamp-managed updatedAt field.
+PredictionQueueSchema.index(
+  { status: 1, lockedAt: 1, updatedAt: 1 },
+  { name: 'idx_prediction_queue_stale_lease_recovery' },
+);
+
 PredictionQueueSchema.index(
   { retentionExpiresAt: 1 },
   { expireAfterSeconds: 0, name: 'ttl_prediction_queue_fixture_retention' },
 );
-
-
-
-

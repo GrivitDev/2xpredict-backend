@@ -119,3 +119,4 @@ export class BetLabRetentionService implements OnModuleInit {
     return error instanceof Error ? error.message : String(error);
   }
 }
+

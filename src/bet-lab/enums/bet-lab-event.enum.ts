@@ -13,3 +13,4 @@ export enum BetLabEventCategory {
   ADMIN = 'ADMIN',
   SYSTEM = 'SYSTEM',
 }
+

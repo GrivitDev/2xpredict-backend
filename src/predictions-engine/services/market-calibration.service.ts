@@ -129,35 +129,56 @@ export class MarketCalibrationService {
   async rebuildMarket(marketKey: string): Promise<Record<string, unknown>> {
     const key = String(marketKey ?? '').trim().toUpperCase();
     if (!key) throw new Error('marketKey is required.');
-    const documents = (await this.predictionModel
-      .find({
-        marketKey: key as MarketPrediction['marketKey'],
-        modelVersion: PREDICTION_ENGINE_CONFIG.modelVersion,
-        'selections.actualOutcome': { $in: ['WON', 'LOST'] },
-      })
-      .select({ selections: 1 })
-      .lean()
-      .exec()) as Array<{
-      selections?: Array<{ probability?: unknown; rawProbability?: unknown; actualOutcome?: string; isFinalSelection?: boolean; recommendationEligible?: boolean }>;
-    }>;
+    // Keep calibration rebuilds bounded. The most recent settled final
+    // recommendations are the most relevant to current model behaviour;
+    // loading every historical prediction document grows without limit.
+    const MAX_CALIBRATION_OBSERVATIONS_PER_MARKET = 2000;
+    const rows = await this.predictionModel.aggregate<{
+      probability?: unknown;
+      rawProbability?: unknown;
+      actualOutcome?: string;
+    }>([
+      {
+        $match: {
+          marketKey: key,
+          modelVersion: PREDICTION_ENGINE_CONFIG.modelVersion,
+          'selections.actualOutcome': { $in: ['WON', 'LOST'] },
+        },
+      },
+      { $unwind: '$selections' },
+      {
+        $match: {
+          'selections.actualOutcome': { $in: ['WON', 'LOST'] },
+          $or: [
+            { 'selections.isFinalSelection': true },
+            { 'selections.recommendationEligible': true },
+          ],
+        },
+      },
+      {
+        $project: {
+          _id: 0,
+          probability: '$selections.probability',
+          rawProbability: '$selections.rawProbability',
+          actualOutcome: '$selections.actualOutcome',
+          settledAt: '$selections.settledAt',
+          updatedAt: '$updatedAt',
+        },
+      },
+      { $sort: { settledAt: -1, updatedAt: -1 } },
+      { $limit: MAX_CALIBRATION_OBSERVATIONS_PER_MARKET },
+    ]).exec();
 
     const observations: CalibrationObservation[] = [];
-    for (const document of documents) {
-      for (const selection of document.selections ?? []) {
-        // Calibrate the market engine's selected recommendation, not every unused
-        // alternative line/outcome. Counting alternatives would inflate samples and
-        // distort reliability toward many correlated outcomes from the same fixture.
-        if (selection.isFinalSelection !== true && selection.recommendationEligible !== true) continue;
-        // Fit on the pre-calibration probability where available. Falling back to probability
-        // keeps historical documents created before rawProbability was persisted readable.
-        const probability = Number(selection.rawProbability ?? selection.probability);
-        if (!Number.isFinite(probability) || probability <= 0 || probability >= 1) continue;
-        if (selection.actualOutcome !== 'WON' && selection.actualOutcome !== 'LOST') continue;
-        observations.push({
-          probability: PredictionMathUtil.clamp(probability, 0.000001, 0.999999),
-          actual: selection.actualOutcome === 'WON' ? 1 : 0,
-        });
-      }
+    for (const selection of rows) {
+      // Prefer the pre-calibration probability; older records remain readable.
+      const probability = Number(selection.rawProbability ?? selection.probability);
+      if (!Number.isFinite(probability) || probability <= 0 || probability >= 1) continue;
+      if (selection.actualOutcome !== 'WON' && selection.actualOutcome !== 'LOST') continue;
+      observations.push({
+        probability: PredictionMathUtil.clamp(probability, 0.000001, 0.999999),
+        actual: selection.actualOutcome === 'WON' ? 1 : 0,
+      });
     }
 
     const sampleSize = observations.length;
@@ -224,6 +245,7 @@ export class MarketCalibrationService {
       marketKey: key,
       modelVersion: PREDICTION_ENGINE_CONFIG.modelVersion,
       sampleSize,
+      observationWindowLimit: MAX_CALIBRATION_OBSERVATIONS_PER_MARKET,
       averagePredictedProbability,
       observedSuccessRate,
       brierScore,
@@ -338,6 +360,28 @@ export class MarketCalibrationService {
       return { skipped: true, reason: 'INSUFFICIENT_SETTLED_HISTORY', settledSamples, minimumSamples };
     }
 
+    // A newly introduced catalogue market must receive its first assessment
+    // even when all previously existing calibration documents are still fresh.
+    const existingMarketKeys = new Set(
+      (await this.calibrationModel.distinct('marketKey', {
+        modelVersion: PREDICTION_ENGINE_CONFIG.modelVersion,
+      }).exec()).map((value) => String(value).toUpperCase()),
+    );
+    const missingCatalogueMarkets = FOOTBALL_MARKET_CATALOG
+      .map((market) => String(market.key).toUpperCase())
+      .filter((key) => !existingMarketKeys.has(key));
+    if (missingCatalogueMarkets.length > 0) {
+      const results = await this.rebuildAll();
+      return {
+        skipped: false,
+        reason: 'MISSING_MARKET_ASSESSMENTS_RECOVERED',
+        missingMarkets: missingCatalogueMarkets,
+        marketsRefreshed: results.length,
+        activeMarkets: results.filter((item) => item.active === true).length,
+        refreshedAt: new Date().toISOString(),
+      };
+    }
+
     const latest = await this.calibrationModel
       .findOne({ modelVersion: PREDICTION_ENGINE_CONFIG.modelVersion })
       .sort({ lastCalculatedAt: 1 })
@@ -388,6 +432,3 @@ export class MarketCalibrationService {
       .exec();
   }
 }
-
-
-

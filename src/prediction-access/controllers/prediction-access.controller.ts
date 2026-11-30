@@ -179,3 +179,4 @@ export class PredictionAccessController {
     return Number.isFinite(parsed) ? parsed : undefined;
   }
 }
+

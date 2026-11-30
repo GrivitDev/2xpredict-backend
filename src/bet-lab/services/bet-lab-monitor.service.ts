@@ -10,6 +10,7 @@ import { BetLabWalletLedger } from '../schemas/bet-lab-wallet-ledger.schema';
 import { SportsDomainReadService } from '../../sports/services/sports-domain-read.service';
 import { OddsReadService } from '../../odds/services/odds-read.service';
 import { SystemMonitorService } from '../../system-monitor/system-monitor.service';
+import { AdminMonitorSnapshotCache, resolveAdminMonitorSnapshotTtlMs } from '../../system-monitor/admin-monitor-snapshot-cache.util';
 
 type WalletTotals = {
   totalBalance: number;
@@ -44,6 +45,10 @@ type MonitorEvent = Pick<
 
 @Injectable()
 export class BetLabMonitorService implements OnModuleInit {
+  private readonly overviewCache = new AdminMonitorSnapshotCache<any>(
+    resolveAdminMonitorSnapshotTtlMs(),
+  );
+
   onModuleInit(): void {
     this.systemMonitor.registerModule('bet-lab');
   }
@@ -67,9 +72,12 @@ export class BetLabMonitorService implements OnModuleInit {
    * failed diagnostic does not erase every other useful monitoring result.
    * This service must never create, update, settle, or delete business records.
    */
-  async getOverview() {
+  async getOverview(forceRefresh = false) {
     try {
-      return await this.buildOverview();
+      return await this.overviewCache.getOrRefresh(
+        () => this.buildOverview(),
+        forceRefresh,
+      );
     } catch (error) {
       this.systemMonitor.reportMonitorSnapshot('bet-lab', {
         status: 'FAILED',
@@ -1222,4 +1230,5 @@ export class BetLabMonitorService implements OnModuleInit {
     ];
   }
 }
+
 

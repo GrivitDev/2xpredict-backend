@@ -66,6 +66,15 @@ export class FixtureOdds {
   @Prop({ type: Number, min: 0, default: 0 })
   externalBookmakerCount?: number;
 
+  @Prop({ type: Number, min: 0, max: 0.65, default: 0 })
+  providerAlignmentWeight?: number;
+
+  @Prop({ type: Number, min: 0, max: 1 })
+  modelFairProbability?: number;
+
+  @Prop({ type: Number, min: 1, max: 100000 })
+  modelFairOdds?: number;
+
   @Prop({ type: Number, min: 1, max: 100000 })
   externalConsensusFairOdds?: number | null;
 
@@ -136,6 +145,16 @@ export class FixtureOdds {
   @Prop({ type: String, trim: true })
   calculationVersion?: string;
 
+  /** Immutable T-80 snapshot identity; rows are hidden until the checkpoint header is COMPLETE. */
+  @Prop({ type: String, trim: true, index: true })
+  checkpointId?: string;
+
+  @Prop({ type: Date, index: true })
+  checkpointAt?: Date;
+
+  @Prop({ type: Date, index: true })
+  expectedKickoffAt?: Date;
+
   @Prop({ type: Date })
   providerUpdatedAt?: Date;
 
@@ -154,7 +173,10 @@ FixtureOddsSchema.index(
 FixtureOddsSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0, name: 'ttl_fixture_odds_expiry' });
 FixtureOddsSchema.index({ eventId: 1, predictionReady: 1, updatedAt: -1 }, { name: 'fixture_odds_readiness_lookup' });
 // Supports active-model-version reads after a pricing algorithm rollout.
-FixtureOddsSchema.index({ eventId: 1, calculationVersion: 1, predictionReady: 1, updatedAt: -1 }, { name: 'fixture_odds_active_model_lookup' });
+FixtureOddsSchema.index({ eventId: 1, calculationVersion: 1, checkpointId: 1, predictionReady: 1, updatedAt: -1 }, { name: 'fixture_odds_active_model_lookup' });
 FixtureOddsSchema.index({ eventId: 1, marketId: 1, updatedAt: -1 }, { name: 'fixture_odds_market_lookup' });
 FixtureOddsSchema.index({ pricingSource: 1, externalValidationStatus: 1, updatedAt: -1 }, { name: 'fixture_odds_grivit_validation_lookup' });
+
+
+
 

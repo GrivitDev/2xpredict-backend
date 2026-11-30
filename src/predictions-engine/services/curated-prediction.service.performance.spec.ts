@@ -39,8 +39,9 @@ describe('CuratedPredictionService read efficiency', () => {
           marketName: 'Match Result',
           selectionKey: 'HOME_WIN',
           selectionName: 'Home Win',
-          probability: 0.75,
+          probability: 0.85,
           confidence: 82,
+          evidenceConfidence: 82,
           dataQuality: 0.8,
           decimalOdds: 1.6,
           fairOdds: 1.333333,
@@ -119,3 +120,5 @@ describe('CuratedPredictionService read efficiency', () => {
     expect(monitor.recordCuratedRefresh).toHaveBeenCalledTimes(1);
   });
 });
+
+

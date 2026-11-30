@@ -72,3 +72,4 @@ describe('SettlementWorkerService target reconciliation', () => {
     expect(SETTLEMENT_CONFIG.queue.maximumJobsPerDrain).toBe(20);
   });
 });
+

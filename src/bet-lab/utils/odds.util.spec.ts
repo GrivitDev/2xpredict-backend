@@ -14,3 +14,4 @@ describe('roundDecimal', () => {
     expect(Number.isNaN(roundDecimal(Number.NaN))).toBe(true);
   });
 });
+

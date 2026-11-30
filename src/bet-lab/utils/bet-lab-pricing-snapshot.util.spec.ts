@@ -87,3 +87,4 @@ describe('Bet Lab immutable pricing snapshots', () => {
     expect(BET_LAB_PRICING_SNAPSHOT_VERSION).toBe('BET-LAB-ODDS-SNAPSHOT-V1');
   });
 });
+

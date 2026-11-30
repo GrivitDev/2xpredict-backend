@@ -123,3 +123,5 @@ describe('PredictionConfidenceService baseline confidence floor', () => {
     expect(withPoorCalibration.notes.some((note) => note.includes('Historical outcome calibration'))).toBe(true);
   });
 });
+
+

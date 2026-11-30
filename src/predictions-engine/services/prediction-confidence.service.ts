@@ -244,4 +244,3 @@ export class PredictionConfidenceService {
     return { confidence, evidenceConfidence, dataQuality, signals, notes, evidenceLevel };
   }
 }
-
