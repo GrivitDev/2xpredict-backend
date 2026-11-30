@@ -464,7 +464,7 @@ export class SportsCanonicalBootstrapService
           lastError: null,
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean().exec() as BootstrapState | null;
     return Boolean(state);
   }

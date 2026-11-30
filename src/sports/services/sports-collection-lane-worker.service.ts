@@ -231,7 +231,7 @@ export class SportsCollectionLaneWorkerService implements OnApplicationBootstrap
           leaseExpiresAt: new Date(now.getTime() + CFG.leaseMs),
         },
       },
-      { sort: { priority: -1, scheduledFor: 1, createdAt: 1 }, new: true },
+      { sort: { priority: -1, scheduledFor: 1, createdAt: 1 }, returnDocument: 'after' },
     ).lean().exec();
   }
 

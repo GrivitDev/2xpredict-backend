@@ -341,7 +341,7 @@ export class SportsMatchIntelligenceService implements OnApplicationBootstrap, O
           leaseExpiresAt: new Date(now.getTime() + LEASE_MS),
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean().exec();
     if (!claimed) throw new ConflictException('A Sports match-intelligence rebuild is already running.');
     void this.runFullRebuild();
@@ -367,7 +367,7 @@ export class SportsMatchIntelligenceService implements OnApplicationBootstrap, O
           leaseOwner: this.instanceId, leaseExpiresAt: new Date(now.getTime() + LEASE_MS),
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean().exec();
     if (!claimed) throw new ConflictException('There is no resumable interrupted Sports match-intelligence rebuild.');
     void this.runFullRebuild();
@@ -388,7 +388,7 @@ export class SportsMatchIntelligenceService implements OnApplicationBootstrap, O
         completedAt: null, heartbeatAt: now, lastError: null, leaseOwner: this.instanceId,
         leaseExpiresAt: new Date(now.getTime() + LEASE_MS),
       } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean().exec();
     if (!claimed) throw new ConflictException('A Sports match-intelligence rebuild is already running.');
     await this.runFullRebuild();
@@ -670,7 +670,7 @@ export class SportsMatchIntelligenceService implements OnApplicationBootstrap, O
         leaseOwner: fixtureLeaseOwner,
         leaseExpiresAt: new Date(now.getTime() + LEASE_MS),
       } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean().exec() as Record<string, any> | null;
 
     if (!claimed) {
