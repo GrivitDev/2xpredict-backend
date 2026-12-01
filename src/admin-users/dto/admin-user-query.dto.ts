@@ -56,3 +56,4 @@ export class AdminUserQueryDto {
   @IsIn(['all', 'free', 'regular', 'vip', 'premium'])
   plan?: string;
 }
+

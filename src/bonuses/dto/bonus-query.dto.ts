@@ -3,7 +3,7 @@ import {
   IsEnum,
   IsIn,
   IsMongoId,
-  IsNumber,
+  IsInt,
   IsOptional,
   Max,
   Min,
@@ -26,14 +26,15 @@ export class BonusQueryDto {
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @IsInt()
   @Min(1)
   page?: number;
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @IsInt()
   @Min(1)
   @Max(100)
   limit?: number;
 }
+

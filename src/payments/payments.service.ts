@@ -1192,21 +1192,34 @@ export class PaymentsService implements OnModuleInit {
       });
   }
 
-  async getTotalRevenue() {
-    const payments = await this.paymentModel.find({
-      status: 'approved',
-      type: { $in: ACTIVE_PAYMENT_TYPES },
-    });
+  async getTotalRevenue(): Promise<{ NGN: number; USD: number }> {
+    // Aggregate inside MongoDB: loading every approved payment into Node.js
+    // makes this admin metric increasingly expensive as payment history grows.
+    const totals = await this.paymentModel
+      .aggregate<{ _id: 'NGN' | 'USD'; total: number }>([
+        {
+          $match: {
+            status: 'approved',
+            type: { $in: ACTIVE_PAYMENT_TYPES },
+            currency: { $in: ['NGN', 'USD'] },
+          },
+        },
+        {
+          $group: {
+            _id: '$currency',
+            total: { $sum: '$amount' },
+          },
+        },
+      ])
+      .exec();
 
-    return {
-      NGN: payments
-        .filter((p) => p.currency === 'NGN')
-        .reduce((sum, p) => sum + p.amount, 0),
-
-      USD: payments
-        .filter((p) => p.currency === 'USD')
-        .reduce((sum, p) => sum + p.amount, 0),
-    };
+    const revenue = { NGN: 0, USD: 0 };
+    for (const item of totals) {
+      if (item._id === 'NGN' || item._id === 'USD') {
+        revenue[item._id] = Number(item.total) || 0;
+      }
+    }
+    return revenue;
   }
 
   // =====================================
@@ -1578,3 +1591,4 @@ export class PaymentsService implements OnModuleInit {
     return recovered;
   }
 }
+

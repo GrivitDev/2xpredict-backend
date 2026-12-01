@@ -158,12 +158,13 @@ export class PredictionQueueService {
     const competitionIds = [...new Set(
       fixtures.map((fixture) => String(fixture.competitionId)).filter(Boolean),
     )];
-    const competitions = await Promise.all(
-      competitionIds.map((id) => this.sportsRead.getCompetition(id)),
-    );
+    // Resolve all competition metadata in one projected Sports read. The old
+    // per-competition Promise.all issued one MongoDB query per league on every
+    // reconciliation page, even when many fixtures shared the same league.
+    const competitions = await this.sportsRead.getCompetitionRegionsByIdentifiers(competitionIds);
     const priorityMap = new Map<string, number>();
-    competitions.forEach((competition, index) => {
-      if (!competition) return;
+    for (const competition of competitions) {
+      if (!competition?.id) continue;
       const region = String(competition.region ?? '').toUpperCase();
       const priority = region === 'EUROPE' ? 400
         : region === 'WORLD' ? 350
@@ -173,8 +174,8 @@ export class PredictionQueueService {
                 : region === 'NORTH_AMERICA' ? 240
                   : region === 'ASIA' ? 220
                     : region === 'OCEANIA' ? 200 : 100;
-      priorityMap.set(competitionIds[index], priority);
-    });
+      priorityMap.set(String(competition.id), priority);
+    }
 
     const eventIds = fixtures.map((fixture) => String(fixture.id));
     const sourceSnapshotsByEvent = await getPredictionSourceRevisionSnapshots(
@@ -850,6 +851,7 @@ export class PredictionQueueService {
   }
 
 }
+
 
 
 

@@ -43,6 +43,26 @@ describe('SportsDomainReadService canonical batch reads', () => {
     });
   });
 
+  it('loads only competition IDs and regions for prediction queue prioritisation', async () => {
+    const q = query([{ id: 'league:eng.1', region: 'EUROPE' }]);
+    const service = Object.create(SportsDomainReadService.prototype) as any;
+    service.leagueModel = { find: jest.fn().mockReturnValue(q) };
+
+    const rows = await service.getCompetitionRegionsByIdentifiers([
+      ' league:eng.1 ', 'league:eng.1', '',
+    ]);
+
+    expect(service.leagueModel.find).toHaveBeenCalledWith({
+      $or: [
+        { id: { $in: ['league:eng.1'] } },
+        { espnId: { $in: ['league:eng.1'] } },
+        { slug: { $in: ['league:eng.1'] } },
+      ],
+    });
+    expect(q.select).toHaveBeenCalledWith('id region');
+    expect(rows).toEqual([{ id: 'league:eng.1', region: 'EUROPE' }]);
+  });
+
   it('resolves competitions from the canonical league collection', async () => {
     const q = query([{ id: 'league:eng.1', espnId: 'eng.1', slug: 'eng.1', name: 'Premier League', seasons: [] }]);
     const service = Object.create(SportsDomainReadService.prototype) as any;
@@ -59,5 +79,6 @@ describe('SportsDomainReadService canonical batch reads', () => {
     expect(rows[0].name).toBe('Premier League');
   });
 });
+
 
 

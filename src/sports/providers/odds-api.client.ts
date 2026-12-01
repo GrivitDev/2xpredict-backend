@@ -19,6 +19,7 @@ const ODDS_API_CONFIG = {
   oddsFormat: 'decimal',
   dateFormat: 'iso',
   cacheTtlMs: 30_000,
+  maxCacheEntries: 64,
   maxRetries: 2,
   minIntervalMs: 1_000,
 } as const;
@@ -76,7 +77,12 @@ export class OddsApiClient {
     };
     const cacheKey = `${sport}|${params.regions}|${params.markets}|${params.oddsFormat}|${params.dateFormat}`;
     const cached = this.cache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) return cached.value;
+    if (cached && cached.expiresAt > Date.now()) {
+      // Refresh insertion order so the bounded Map behaves as an LRU cache.
+      this.cache.delete(cacheKey);
+      this.cache.set(cacheKey, cached);
+      return cached.value;
+    }
     if (cached) this.cache.delete(cacheKey);
     const pending = this.inFlight.get(cacheKey);
     if (pending) return pending;
@@ -95,6 +101,13 @@ export class OddsApiClient {
         totalCount: data.length,
         endpoint,
       };
+      // Keep the process-local cache bounded when request options or sports
+      // keys vary, without introducing another cache package or service.
+      while (this.cache.size >= ODDS_API_CONFIG.maxCacheEntries) {
+        const leastRecentlyUsed = this.cache.keys().next().value;
+        if (leastRecentlyUsed === undefined) break;
+        this.cache.delete(leastRecentlyUsed);
+      }
       this.cache.set(cacheKey, {
         expiresAt: Date.now() + ODDS_API_CONFIG.cacheTtlMs,
         value: collection,
@@ -276,6 +289,7 @@ export class OddsApiClient {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 }
+
 
 
 

@@ -41,6 +41,8 @@ export class SportsCollectionLaneSchedulerService implements OnApplicationBootst
   private lastPreMatchScanBucket = -1;
   private lastPostMatchScanBucket = -1;
   private lastLeagueDiscoveryBucket = -1;
+  private lastFixtureDateRefreshDay?: string;
+  private lastLiveScheduleBucket = -1;
   private lastRetentionBucket = -1;
 
   constructor(
@@ -106,16 +108,29 @@ export class SportsCollectionLaneSchedulerService implements OnApplicationBootst
       const preMatchBucket = Math.floor(now.getTime() / CFG.preMatchRecoveryIntervalMs);
       if (preMatchBucket !== this.lastPreMatchScanBucket) {
         await this.schedulePreMatchWork(now);
-        await this.scheduleFixtureDateRefreshWork(now);
         this.lastPreMatchScanBucket = preMatchBucket;
+      }
+      // Fixture-date scoreboard jobs are keyed once per UTC day. Re-running
+      // the same full seven-day fixture scan every five minutes only repeats
+      // identical queue upserts without changing the requested work.
+      const fixtureDateRefreshDay = utcDateKey(now);
+      if (fixtureDateRefreshDay !== this.lastFixtureDateRefreshDay) {
+        await this.scheduleFixtureDateRefreshWork(now);
+        this.lastFixtureDateRefreshDay = fixtureDateRefreshDay;
       }
       const postMatchBucket = Math.floor(now.getTime() / CFG.postMatchRecoveryIntervalMs);
       if (postMatchBucket !== this.lastPostMatchScanBucket) {
         await this.recoverMissedPostMatchWork(now);
         this.lastPostMatchScanBucket = postMatchBucket;
       }
-      // Only matches reported by ESPN in an active game state enter this lane.
-      await this.scheduleLiveScoreboardWork(now);
+      // The live queue key is five-minute bucketed. Avoid repeating the same
+      // active-fixture scan and identical queue upserts on intervening ticks.
+      const liveScheduleBucket = Math.floor(now.getTime() / CFG.liveIntervalMs);
+      if (liveScheduleBucket !== this.lastLiveScheduleBucket) {
+        // Only matches reported by ESPN in an active game state enter this lane.
+        await this.scheduleLiveScoreboardWork(now);
+        this.lastLiveScheduleBucket = liveScheduleBucket;
+      }
       await this.scheduleYoutubeRetries(now);
       const retentionBucket = Math.floor(now.getTime() / CFG.retentionCleanupIntervalMs);
       if (retentionBucket !== this.lastRetentionBucket) {
@@ -487,5 +502,6 @@ export class SportsCollectionLaneSchedulerService implements OnApplicationBootst
     return error instanceof Error ? error.message : String(error);
   }
 }
+
 
 

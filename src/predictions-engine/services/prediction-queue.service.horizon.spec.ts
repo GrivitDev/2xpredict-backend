@@ -107,7 +107,7 @@ describe('PredictionQueueService T-72 rolling horizon', () => {
       ),
     };
     const service = Object.create(PredictionQueueService.prototype) as any;
-    service.sportsRead = { getCompetition: jest.fn().mockResolvedValue(null) };
+    service.sportsRead = { getCompetitionRegionsByIdentifiers: jest.fn().mockResolvedValue([]) };
     service.sportsRevisions = revisions;
     service.queueModel = queueModel;
 
@@ -115,6 +115,58 @@ describe('PredictionQueueService T-72 rolling horizon', () => {
 
     expect(result.refreshed).toBe(0);
     expect(queueModel.bulkWrite).not.toHaveBeenCalled();
+  });
+
+  it('resolves competition priorities with one batch read for the fixture page', async () => {
+    const fixtures = ['league-europe', 'league-africa'].map((competitionId, index) => ({
+      id: `fixture-priority-${index}`,
+      competitionId,
+      seasonId: 'season-1',
+      kickoffAt: new Date(fixedNow.getTime() + 5 * 24 * 60 * 60_000),
+      updatedAt: fixedNow,
+      source: { providerUpdatedAt: fixedNow },
+      status: { state: 'SCHEDULED', isFinal: false },
+      competitors: [
+        { teamId: `home-${index}`, homeAway: 'HOME', score: null },
+        { teamId: `away-${index}`, homeAway: 'AWAY', score: null },
+      ],
+    }));
+    const rowsQuery = {
+      select: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockResolvedValue([]),
+    };
+    const queueModel = {
+      find: jest.fn().mockReturnValue(rowsQuery),
+      bulkWrite: jest.fn().mockResolvedValue({ acknowledged: true }),
+    };
+    const sportsRead = {
+      getCompetition: jest.fn(),
+      getCompetitionRegionsByIdentifiers: jest.fn().mockResolvedValue([
+        { id: 'league-europe', region: 'EUROPE' },
+        { id: 'league-africa', region: 'AFRICA' },
+      ]),
+    };
+    const revisions = {
+      getCurrentRevisions: jest.fn(async (_entity: string, ids: string[]) =>
+        new Map(ids.map((id) => [id, 1])),
+      ),
+    };
+    const service = Object.create(PredictionQueueService.prototype) as any;
+    service.sportsRead = sportsRead;
+    service.sportsRevisions = revisions;
+    service.queueModel = queueModel;
+
+    await service.syncFixtureBatch(fixtures, fixedNow, false);
+
+    expect(sportsRead.getCompetitionRegionsByIdentifiers).toHaveBeenCalledTimes(1);
+    expect(sportsRead.getCompetitionRegionsByIdentifiers).toHaveBeenCalledWith([
+      'league-europe', 'league-africa',
+    ]);
+    expect(sportsRead.getCompetition).not.toHaveBeenCalled();
+    const operations = queueModel.bulkWrite.mock.calls[0][0];
+    expect(operations.map((operation: any) => operation.updateOne.update.$set.priority))
+      .toEqual([400, 300]);
   });
 
   it('preserves the ten-minute T-80 deferral when the six-hour schedule reconciliation runs', async () => {
@@ -165,7 +217,7 @@ describe('PredictionQueueService T-72 rolling horizon', () => {
       ),
     };
     const service = Object.create(PredictionQueueService.prototype) as any;
-    service.sportsRead = { getCompetition: jest.fn().mockResolvedValue(null) };
+    service.sportsRead = { getCompetitionRegionsByIdentifiers: jest.fn().mockResolvedValue([]) };
     service.sportsRevisions = revisions;
     service.queueModel = queueModel;
 
@@ -195,5 +247,6 @@ describe('PredictionQueueService T-72 rolling horizon', () => {
     expect(update.$set.reason).toBe('WAITING_FOR_T80_ODDS_SNAPSHOT');
   });
 });
+
 
 

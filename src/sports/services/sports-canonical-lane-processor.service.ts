@@ -31,6 +31,23 @@ function asText(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
+/** Runs independent database queue writes with bounded concurrency. */
+async function forEachConcurrent<T>(
+  items: T[],
+  concurrency: number,
+  task: (item: T) => Promise<void>,
+): Promise<void> {
+  if (!items.length) return;
+  let nextIndex = 0;
+  const workerCount = Math.min(items.length, Math.max(1, Math.floor(concurrency)));
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      await task(items[index]);
+    }
+  }));
+}
+
 @Injectable()
 export class SportsCanonicalLaneProcessorService {
   private readonly logger = new Logger(SportsCanonicalLaneProcessorService.name);
@@ -85,7 +102,8 @@ export class SportsCanonicalLaneProcessorService {
 
     const weekKey = String(job.scope.attempt ?? Math.floor(Date.now() / (7 * 24 * 60 * 60_000)));
     let queuedDetails = 0;
-    for (const leagueId of [...ids].sort()) {
+    const discoveredLeagueIds = [...ids].sort();
+    await forEachConcurrent(discoveredLeagueIds, 8, async (leagueId) => {
       const created = await this.laneQueue.enqueue({
         lane: SportsCollectionLane.LEAGUE_DISCOVERY,
         provider: 'ESPN',
@@ -95,7 +113,7 @@ export class SportsCanonicalLaneProcessorService {
         jobKey: this.laneQueue.jobKey(['LEAGUE_DETAILS', leagueId, weekKey]),
       });
       if (created) queuedDetails += 1;
-    }
+    });
     return { catalogueItems: items.length, discoveredLeagueIds: ids.size, detailJobsCreated: queuedDetails };
   }
 
@@ -103,10 +121,12 @@ export class SportsCanonicalLaneProcessorService {
     const leagueId = String(job.scope.leagueId ?? '').trim().toLowerCase();
     if (!leagueId) throw new Error('LEAGUE_DETAILS job is missing leagueId.');
 
-    const [raw, seasonCatalogue] = await Promise.all([
-      this.espn.getLeagueDetails(leagueId),
-      this.espn.getLeagueSeasons(leagueId),
-    ]);
+    // The recurring collector needs only league details. The one-time
+    // canonical bootstrap already inventories historical seasons; fetching
+    // the complete season catalogue again for every weekly league refresh
+    // duplicates provider traffic. ESPN league details expands its current
+    // season reference, which is enough to refresh the active season snapshot.
+    const raw = await this.espn.getLeagueDetails(leagueId);
     const normalized = this.normalizer.normalizeCompetition(raw, leagueId, new Date());
     const existing = await this.leagueModel.findOne({ id: normalized.id }).lean().exec() as SportsLeagueRecord | null;
     const seasons = new Map<string, SportsLeagueSeasonRecord>();
@@ -116,12 +136,7 @@ export class SportsCanonicalLaneProcessorService {
 
     const source = asRecord(raw) ?? {};
     const embeddedCurrent = asRecord(source.season) ?? asRecord(source.currentSeason);
-    const seasonRows = [...(Array.isArray(seasonCatalogue.items) ? seasonCatalogue.items : [])];
-    if (embeddedCurrent && !seasonRows.some((item) => {
-      const row = asRecord(item) ?? {};
-      const year = this.normalizer.readSeasonYear(row);
-      return Boolean(year && year === normalized.currentSeasonYear);
-    })) seasonRows.push(embeddedCurrent);
+    const seasonRows = embeddedCurrent ? [embeddedCurrent] : [];
 
     for (const item of seasonRows) {
       const row = asRecord(item);
@@ -603,6 +618,7 @@ export class SportsCanonicalLaneProcessorService {
     return error instanceof Error ? error.message : String(error);
   }
 }
+
 
 
 

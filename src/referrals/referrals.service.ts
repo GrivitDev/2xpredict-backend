@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 
 import { InjectModel } from '@nestjs/mongoose';
 
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 
 import { Referral, ReferralDocument } from './schemas/referral.schema';
 
@@ -211,6 +211,61 @@ export class ReferralsService {
     });
   }
 
+  /**
+   * Returns the same counters exposed by the referral stats endpoint using one
+   * server-side aggregation instead of loading every referral into Node.js.
+   */
+  async getUserReferralStats(userId: string) {
+    if (!Types.ObjectId.isValid(userId)) {
+      return {
+        total: 0,
+        registered: 0,
+        regularSubscribers: 0,
+        vipSubscribers: 0,
+        premiumSubscribers: 0,
+      };
+    }
+
+    const [stats] = await this.referralModel
+      .aggregate<{
+        total: number;
+        registered: number;
+        regularSubscribers: number;
+        vipSubscribers: number;
+        premiumSubscribers: number;
+      }>([
+        { $match: { referrerId: new Types.ObjectId(userId) } },
+        {
+          $group: {
+            _id: null,
+            total: { $sum: 1 },
+            registered: {
+              $sum: { $cond: [{ $eq: ['$registered', true] }, 1, 0] },
+            },
+            regularSubscribers: {
+              $sum: { $cond: [{ $eq: ['$regularSubscription', true] }, 1, 0] },
+            },
+            vipSubscribers: {
+              $sum: { $cond: [{ $eq: ['$vipSubscription', true] }, 1, 0] },
+            },
+            premiumSubscribers: {
+              $sum: { $cond: [{ $eq: ['$premiumSubscription', true] }, 1, 0] },
+            },
+          },
+        },
+        { $project: { _id: 0, total: 1, registered: 1, regularSubscribers: 1, vipSubscribers: 1, premiumSubscribers: 1 } },
+      ])
+      .exec();
+
+    return stats ?? {
+      total: 0,
+      registered: 0,
+      regularSubscribers: 0,
+      vipSubscribers: 0,
+      premiumSubscribers: 0,
+    };
+  }
+
   // ============================================================
   // COUNT QUALIFIED REFERRALS
   // ============================================================
@@ -357,5 +412,6 @@ export class ReferralsService {
     };
   }
 }
+
 
 

@@ -414,7 +414,12 @@ export class EspnV2Client {
     const event = this.requiredPathId(eventId, 'eventId');
     const key = `${league}:${event}`;
     const cached = this.summaryCache.get(key);
-    if (cached && cached.expiresAt > Date.now()) return cached.value;
+    if (cached && cached.expiresAt > Date.now()) {
+      // Refresh insertion order so the bounded Map behaves as an LRU cache.
+      this.summaryCache.delete(key);
+      this.summaryCache.set(key, cached);
+      return cached.value;
+    }
     if (cached) this.summaryCache.delete(key);
     const existing = this.summaryInflight.get(key);
     if (existing) return existing;
@@ -427,16 +432,13 @@ export class EspnV2Client {
     this.summaryInflight.set(key, pending);
     try {
       const value = await pending;
-      this.pruneSummaryCache();
-      // Keep the fallback cache bounded even when many distinct finished
-      // matches are recovered only once during a long-lived worker process.
-      if (this.summaryCache.size >= 250) {
-        let oldest: string | undefined;
-        for (const cacheKey of this.summaryCache.keys()) {
-          oldest = cacheKey;
-          break;
-        }
-        if (oldest) this.summaryCache.delete(oldest);
+      // Keep the fallback cache bounded without scanning every entry on each
+      // insert. Expired entries are removed on access; the oldest LRU entry is
+      // evicted only when the capacity is reached.
+      while (this.summaryCache.size >= 250) {
+        const leastRecentlyUsed = this.summaryCache.keys().next().value;
+        if (leastRecentlyUsed === undefined) break;
+        this.summaryCache.delete(leastRecentlyUsed);
       }
       this.summaryCache.set(key, {
         expiresAt: Date.now() + SPORTS_PROVIDER_CONFIG.espn.summaryCacheTtlMs,
@@ -450,13 +452,6 @@ export class EspnV2Client {
 
   invalidateSummary(leagueId: string, eventId: string): void {
     this.summaryCache.delete(`${leagueId}:${eventId}`);
-  }
-
-  private pruneSummaryCache(): void {
-    const now = Date.now();
-    for (const [key, cached] of this.summaryCache) {
-      if (cached.expiresAt <= now) this.summaryCache.delete(key);
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1069,6 +1064,7 @@ export class EspnV2Client {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 }
+
 
 
 

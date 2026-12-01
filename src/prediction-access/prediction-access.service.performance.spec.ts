@@ -86,7 +86,7 @@ describe('PredictionAccessService market-read performance contract', () => {
       _id: { $in: ['market-approved-1'] },
     });
     expect(query.sort).toHaveBeenCalledWith({ fixtureDate: 1, marketName: 1 });
-    expect(query.limit).toHaveBeenCalledWith(100000);
+    expect(query.limit).not.toHaveBeenCalled();
     expect(query.lean).toHaveBeenCalledTimes(1);
     expect(query.exec).toHaveBeenCalledTimes(1);
 
@@ -143,4 +143,5 @@ describe('PredictionAccessService market-read performance contract', () => {
     });
   });
 });
+
 

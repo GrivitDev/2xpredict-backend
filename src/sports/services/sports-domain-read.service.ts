@@ -61,6 +61,21 @@ export class SportsDomainReadService {
     return rows.map((row: any) => this.toCompetition(row));
   }
 
+  /** Minimal batch projection for queue prioritisation; avoids loading season arrays. */
+  async getCompetitionRegionsByIdentifiers(
+    ids: string[],
+  ): Promise<Array<{ id: string; region?: string }>> {
+    const values = this.identifiers(ids);
+    if (!values.length) return [];
+    return this.leagueModel.find({
+      $or: [
+        { id: { $in: values } },
+        { espnId: { $in: values } },
+        { slug: { $in: values } },
+      ],
+    }).select('id region').lean().exec();
+  }
+
   async getSeasons(competitionId?: string): Promise<any[]> {
     const filter = competitionId ? { id: competitionId } : {};
     const leagues = await this.leagueModel.find(filter).select('id seasons').lean().exec();
@@ -194,24 +209,37 @@ export class SportsDomainReadService {
     return { items, nextCursor: hasMore && last ? this.encodeCursor({ kickoffAt: new Date(last.kickoffAt).toISOString(), id: last.id }) : undefined };
   }
 
-  async getFixtureContexts(ids: string[]): Promise<any[]> {
-    const fixtures = await this.getFixturesByIdentifiers(ids);
+  /**
+   * Builds the response context from already-loaded fixture documents.
+   * Keeping this separate lets getMatch reuse its fixture read instead of
+   * issuing the same fixture query a second time.
+   */
+  private async buildFixtureContexts(fixtures: any[]): Promise<any[]> {
     if (!fixtures.length) return [];
+
     const competitionIds = this.identifiers(fixtures.map((f: any) => f.competitionId));
     const teamIds = this.identifiers(fixtures.flatMap((f: any) => (f.competitors ?? []).map((c: any) => c.teamId)));
+
     const [leagues, teams] = await Promise.all([
-      this.leagueModel.find({ id: { $in: competitionIds } }).select('-_id -rawPayload').lean().exec(),
+      competitionIds.length
+        ? this.leagueModel.find({ id: { $in: competitionIds } }).select('-_id -rawPayload').lean().exec()
+        : Promise.resolve([]),
       this.getTeamsByIdentifiers(teamIds),
     ]);
+
     const leagueMap = new Map(leagues.map((row: any) => [row.id, this.toCompetition(row)]));
     const teamMap = new Map(teams.map((row: any) => [row.id, row]));
+    const leagueById = new Map(leagues.map((row: any) => [row.id, row]));
+
     return fixtures.map((fixture: any) => {
       const competitors = fixture.competitors ?? [];
       const home = competitors.find((c: any) => c.homeAway === 'HOME');
       const away = competitors.find((c: any) => c.homeAway === 'AWAY');
-      const season = leagues.find((l: any) => l.id === fixture.competitionId)?.seasons?.find((s: any) => s.id === fixture.seasonId);
+      const season = leagueById.get(fixture.competitionId)?.seasons?.find((s: any) => s.id === fixture.seasonId);
+
       return {
-        fixture, competition: leagueMap.get(fixture.competitionId) ?? null,
+        fixture,
+        competition: leagueMap.get(fixture.competitionId) ?? null,
         season: season ? { ...season, competitionId: fixture.competitionId } : null,
         homeTeam: this.teamReadModel(home, teamMap.get(home?.teamId)),
         awayTeam: this.teamReadModel(away, teamMap.get(away?.teamId)),
@@ -219,15 +247,31 @@ export class SportsDomainReadService {
     });
   }
 
+  async getFixtureContexts(ids: string[]): Promise<any[]> {
+    const fixtures = await this.getFixturesByIdentifiers(ids);
+    return this.buildFixtureContexts(fixtures);
+  }
+
   async getMatch(id: string): Promise<any | null> {
     const fixture = await this.getFixture(id);
     if (!fixture) return null;
-    const [context] = await this.getFixtureContexts([fixture.id]);
-    const [facts, summary] = await Promise.all([
+
+    // Run independent reads concurrently and reuse the already-loaded fixture.
+    const [context, facts, summary] = await Promise.all([
+      this.buildFixtureContexts([fixture]),
       this.factsModel.findOne({ fixtureId: fixture.id }).select('-_id').lean().exec(),
-      this.summaryModel.findOne({ fixtureId: fixture.id }).select('fixtureId espnEventId payloadHash revision endpoint firstCollectedAt lastCollectedAt').lean().exec(),
+      this.summaryModel.findOne({ fixtureId: fixture.id })
+        .select('fixtureId espnEventId payloadHash revision endpoint firstCollectedAt lastCollectedAt')
+        .lean().exec(),
     ]);
-    return { ...context, timeline: [], latestOdds: null, matchFacts: facts ?? null, matchSummary: summary ?? null };
+
+    return {
+      ...(context[0] ?? { fixture, competition: null, season: null, homeTeam: null, awayTeam: null }),
+      timeline: [],
+      latestOdds: null,
+      matchFacts: facts ?? null,
+      matchSummary: summary ?? null,
+    };
   }
 
   /**
@@ -299,12 +343,15 @@ export class SportsDomainReadService {
       venueRecord: split ?? null,
     };
   }
+
   async getTeamHomeAwayRecord(teamId: string, competitionId: string, seasonId: string): Promise<any> {
     return this.homeAwayModel.findOne({ teamId, competitionId, seasonId }).lean().exec();
   }
+
   async getCompetitionScoringTotals(competitionId: string, seasonId: string): Promise<any> {
     return this.competitionScoringModel.findOne({ competitionId, seasonId }).lean().exec();
   }
+
   async getTeamStatisticsAggregate(
     teamId: string,
     competitionId: string,
@@ -330,12 +377,15 @@ export class SportsDomainReadService {
       : `h2h:global:${pair[0]}:${pair[1]}`;
     return this.headToHeadModel.findOne({ id }).lean().exec();
   }
+
   async getPlayerEventTotals(playerId: string, competitionId: string, seasonId: string): Promise<any> {
     return this.playerTotalsModel.findOne({ playerId, competitionId, seasonId }).lean().exec();
   }
+
   async getStandings(competitionId: string, seasonId: string): Promise<any> {
     return this.standingsModel.findOne({ competitionId, seasonId, status: 'AVAILABLE', isComplete: true }).lean().exec();
   }
+
   async getMatchTimeline(_fixtureId: string): Promise<any[]> { return []; }
   async getMatchOdds(_fixtureId: string): Promise<any | null> { return null; }
   async getMatchOddsHistory(_fixtureId: string, _limit = 20): Promise<any[]> { return []; }
@@ -352,6 +402,7 @@ export class SportsDomainReadService {
     ];
     return filter;
   }
+
   private toCompetition(row: any): any {
     const current = (row.seasons ?? []).find((s: any) => s.isCurrent) ?? (row.seasons ?? []).slice().sort((a: any, b: any) => Number(b.year) - Number(a.year))[0];
     return {
@@ -359,6 +410,7 @@ export class SportsDomainReadService {
       currentSeasonStartDate: current?.startDate, currentSeasonEndDate: current?.endDate,
     };
   }
+
   private teamReadModel(competitor: any, team: any): any {
     if (!competitor) return null;
     const identity = competitor.teamIdentity ?? {};
@@ -376,25 +428,33 @@ export class SportsDomainReadService {
     };
     return merged;
   }
+
   private identifiers(values: unknown[]): string[] {
     return [...new Set(values.map((v) => String(v ?? '').trim()).filter(Boolean))];
   }
+
   private limit(value: unknown, fallback: number, max: number): number {
     const parsed = Number(value ?? fallback);
     return Number.isInteger(parsed) && parsed > 0 ? Math.min(parsed, max) : fallback;
   }
-  private escape(value: string): string { return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+  private escape(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
   private encodeCursor(value: { kickoffAt: string; id: string }): string {
     return Buffer.from(JSON.stringify(value)).toString('base64url');
   }
+
   private decodeCursor(value: string): { kickoffAt: Date; id: string } | null {
     try {
       const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
       const kickoffAt = new Date(parsed.kickoffAt);
       if (!Number.isFinite(kickoffAt.getTime()) || typeof parsed.id !== 'string') return null;
       return { kickoffAt, id: parsed.id };
-    } catch { return null; }
+    } catch {
+      return null;
+    }
   }
 }
-
 

@@ -48,7 +48,7 @@ describe('PredictionQueueService one-time T-72 scheduling', () => {
     };
     const sportsRead = {
       getFixtures: jest.fn().mockResolvedValue({ items: [fixture] }),
-      getCompetition: jest.fn().mockResolvedValue(null),
+      getCompetitionRegionsByIdentifiers: jest.fn().mockResolvedValue([]),
     };
     const monitor = { recordQueueSync: jest.fn().mockResolvedValue(undefined) };
     const revisions = revisionReader();
@@ -134,7 +134,7 @@ describe('PredictionQueueService one-time T-72 scheduling', () => {
     };
     const sportsRead = {
       getFixture: jest.fn().mockResolvedValue(fixture),
-      getCompetition: jest.fn().mockResolvedValue(null),
+      getCompetitionRegionsByIdentifiers: jest.fn().mockResolvedValue([]),
     };
     const service = new PredictionQueueService(
       sportsRead as any,
@@ -151,5 +151,6 @@ describe('PredictionQueueService one-time T-72 scheduling', () => {
     );
   });
 });
+
 
 

@@ -48,10 +48,14 @@ describe('OddsWorkerService immutable T-80 checkpoint discovery', () => {
     service.sportsRead = { getFixtures: jest.fn().mockResolvedValue({ items: [], nextCursor: undefined }) };
     service.oddsService = { refreshFixture: jest.fn(), pruneExpiredPrices: jest.fn() };
     service.adminGateway = { setModuleOperationalStatus: jest.fn(), publishModuleEvent: jest.fn() };
+    const checkpointRowsQuery = {
+      select: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockResolvedValue([]),
+    };
     service.checkpointModel = {
-      findOne: jest.fn().mockReturnValue({ lean: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(null) }) }),
-      create: jest.fn().mockResolvedValue({}),
-      updateOne: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue({ modifiedCount: 1 }) }),
+      find: jest.fn().mockReturnValue(checkpointRowsQuery),
+      bulkWrite: jest.fn().mockResolvedValue({ modifiedCount: 0, upsertedCount: 1 }),
     };
     service.logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
     service.startedAt = new Date();
@@ -94,13 +98,37 @@ describe('OddsWorkerService immutable T-80 checkpoint discovery', () => {
     expect(query.to.getTime() - query.from.getTime()).toBe(14 * 24 * 60 * 60_000);
     expect(query.sortOrder).toBe('ASC');
     expect(query.limit).toBe(ODDS_CONFIG.workerBatchSize);
-    expect(service.checkpointModel.create).toHaveBeenCalledTimes(1);
-    const queued = service.checkpointModel.create.mock.calls[0][0];
-    expect(queued.eventId).toBe('fixture-t80');
-    expect(queued.expectedKickoffAt.toISOString()).toBe(kickoffAt.toISOString());
-    expect(queued.checkpointAt.toISOString()).toBe(getGrivitCheckpointAt(kickoffAt)?.toISOString());
-    expect(queued.checkpointAt.getTime()).toBeGreaterThan(startedBefore);
+    expect(service.checkpointModel.find).toHaveBeenCalledTimes(1);
+    expect(service.checkpointModel.bulkWrite).toHaveBeenCalledTimes(1);
+    const queued = service.checkpointModel.bulkWrite.mock.calls[0][0][0].updateOne;
+    expect(queued.filter).toEqual({ eventId: 'fixture-t80' });
+    expect(queued.update.$setOnInsert.expectedKickoffAt.toISOString()).toBe(kickoffAt.toISOString());
+    expect(queued.update.$setOnInsert.checkpointAt.toISOString()).toBe(getGrivitCheckpointAt(kickoffAt)?.toISOString());
+    expect(queued.update.$setOnInsert.checkpointAt.getTime()).toBeGreaterThan(startedBefore);
     expect(service.oddsService.refreshFixture).not.toHaveBeenCalled();
+  });
+
+  it('loads existing checkpoint state once and bulk-writes the eligible page', async () => {
+    const service = makeService();
+    const kickoffAt = new Date(Date.now() + 5 * 24 * 60 * 60_000);
+    service.sportsRead.getFixtures.mockResolvedValue({
+      items: [
+        { id: 'fixture-batch-1', kickoffAt, status: { state: 'SCHEDULED', isFinal: false } },
+        { id: 'fixture-batch-2', kickoffAt, status: { state: 'SCHEDULED', isFinal: false } },
+      ],
+      nextCursor: undefined,
+    });
+    service.checkpointModel.bulkWrite.mockResolvedValue({ modifiedCount: 0, upsertedCount: 2 });
+
+    await service.runSafely();
+
+    expect(service.checkpointModel.find).toHaveBeenCalledTimes(1);
+    expect(service.checkpointModel.find).toHaveBeenCalledWith({
+      eventId: { $in: ['fixture-batch-1', 'fixture-batch-2'] },
+    });
+    expect(service.checkpointModel.bulkWrite).toHaveBeenCalledTimes(1);
+    expect(service.checkpointModel.bulkWrite.mock.calls[0][0]).toHaveLength(2);
+    expect(service.checkpointModel.bulkWrite.mock.calls[0][1]).toEqual({ ordered: false });
   });
 
   it('keeps fourteen-day price discovery independent from the seventy-two-hour prediction coverage window', () => {
@@ -137,5 +165,6 @@ describe('OddsWorkerService immutable T-80 checkpoint discovery', () => {
     })).toBe(false);
   });
 });
+
 
 

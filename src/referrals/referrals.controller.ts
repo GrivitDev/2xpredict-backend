@@ -61,37 +61,7 @@ export class ReferralsController {
   async getStats(@Req() req: any) {
     const userId = req.user._id.toString();
 
-    const total = await this.referralsService.countReferrals(userId);
-
-    const referrals = await this.referralsService.getUserReferrals(userId);
-
-    const registered = referrals.filter(
-      (referral) => referral.registered,
-    ).length;
-
-    const regularSubscribers = referrals.filter(
-      (referral) => referral.regularSubscription,
-    ).length;
-
-    const vipSubscribers = referrals.filter(
-      (referral) => referral.vipSubscription,
-    ).length;
-
-    const premiumSubscribers = referrals.filter(
-      (referral) => referral.premiumSubscription,
-    ).length;
-
-    return {
-      total,
-
-      registered,
-
-      regularSubscribers,
-
-      vipSubscribers,
-
-      premiumSubscribers,
-    };
+    return this.referralsService.getUserReferralStats(userId);
   }
 
   // =====================================

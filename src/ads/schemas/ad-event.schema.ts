@@ -34,6 +34,8 @@ export class AdEvent {
 
 export const AdEventSchema = SchemaFactory.createForClass(AdEvent);
 AdEventSchema.index({ adId: 1, type: 1, createdAt: -1 });
+// Supports date-window analytics and event-type facets across the ad inventory.
+AdEventSchema.index({ createdAt: -1, type: 1 }, { name: 'ad_events_created_type' });
 AdEventSchema.index(
   { adId: 1, eventKey: 1, type: 1 },
   { unique: true, name: 'uniq_ad_event_key_type' },
@@ -42,4 +44,5 @@ AdEventSchema.index(
   { createdAt: 1 },
   { expireAfterSeconds: 60 * 60 * 24 * 180 },
 );
+
 

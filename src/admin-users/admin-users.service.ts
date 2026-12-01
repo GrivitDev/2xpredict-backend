@@ -4,6 +4,7 @@ import { Model, Types } from 'mongoose';
 import { AdminUserQueryDto } from './dto/admin-user-query.dto';
 import { SuspendUserDto } from './dto/suspend-user.dto';
 import { AdminUserAudit } from './schemas/admin-user-audit.schema';
+import { BetLabTicketStatus } from '../bet-lab/enums/bet-lab-ticket-status.enum';
 import { UsersService } from '../users/users.service';
 import { PaymentsService } from '../payments/payments.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
@@ -116,15 +117,20 @@ export class AdminUsersService {
     return this.subscriptionsService.getUserSubscriptionHistory(userId, page, limit);
   }
 
-  getBetLabTickets(userId: string, page?: string, limit?: string, status?: string) {
+  getBetLabTickets(
+    userId: string,
+    page?: number,
+    limit?: number,
+    status?: BetLabTicketStatus,
+  ) {
     return this.betLabTickets.listTickets(userId, {
       page: this.safeNumber(page, 1),
       limit: this.safeNumber(limit, 10),
-      ...(status ? { status: status as any } : {}),
+      ...(status ? { status } : {}),
     });
   }
 
-  getBetLabLedger(userId: string, page?: string, limit?: string) {
+  getBetLabLedger(userId: string, page?: number, limit?: number) {
     return this.betLabWalletHistory.list(
       userId,
       this.safeNumber(page, 1),
@@ -132,7 +138,7 @@ export class AdminUsersService {
     );
   }
 
-  getReferrals(userId: string, page?: string, limit?: string) {
+  getReferrals(userId: string, page?: number, limit?: number) {
     return this.referralsService.getUserReferralsPaginated(
       userId,
       this.safeNumber(page, 1),
@@ -140,7 +146,7 @@ export class AdminUsersService {
     );
   }
 
-  getPromotionRewards(userId: string, page?: string, limit?: string) {
+  getPromotionRewards(userId: string, page?: number, limit?: number) {
     return this.promoEngine.getUserRewardsPaginated(
       userId,
       this.safeNumber(page, 1),
@@ -148,7 +154,7 @@ export class AdminUsersService {
     );
   }
 
-  getBonuses(userId: string, page?: string, limit?: string) {
+  getBonuses(userId: string, page?: number, limit?: number) {
     return this.bonusesService.getAdminBonuses({
       userId,
       page: this.safeNumber(page, 1),
@@ -256,4 +262,5 @@ export class AdminUsersService {
       : fallback;
   }
 }
+
 

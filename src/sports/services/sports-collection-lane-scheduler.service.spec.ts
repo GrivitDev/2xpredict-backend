@@ -93,3 +93,35 @@ describe('SportsCollectionLaneSchedulerService collection schedule', () => {
 });
 
 
+
+
+describe('SportsCollectionLaneSchedulerService daily discovery guard', () => {
+  it('runs the seven-day fixture-date discovery scan only once per UTC day', async () => {
+    const now = new Date();
+    const service = Object.create(SportsCollectionLaneSchedulerService.prototype) as any;
+    service.stopped = false;
+    service.ticking = false;
+    service.lastLeagueDiscoveryBucket = Math.floor(now.getTime() / SPORTS_COLLECTION_LANES_CONFIG.leagueDiscoveryIntervalMs);
+    service.lastPreMatchScanBucket = Math.floor(now.getTime() / SPORTS_COLLECTION_LANES_CONFIG.preMatchRecoveryIntervalMs);
+    service.lastPostMatchScanBucket = Math.floor(now.getTime() / SPORTS_COLLECTION_LANES_CONFIG.postMatchRecoveryIntervalMs);
+    service.lastRetentionBucket = Math.floor(now.getTime() / SPORTS_COLLECTION_LANES_CONFIG.retentionCleanupIntervalMs);
+    service.lastFixtureDateRefreshDay = undefined;
+    service.lastLiveScheduleBucket = -1;
+    service.bootstrapIsReady = jest.fn().mockResolvedValue(true);
+    service.scheduleFixtureDateRefreshWork = jest.fn().mockResolvedValue(undefined);
+    service.scheduleLiveScoreboardWork = jest.fn().mockResolvedValue(undefined);
+    service.scheduleYoutubeRetries = jest.fn().mockResolvedValue(undefined);
+    const previousEnabled = process.env.SPORTS_CANONICAL_LANES_ENABLED;
+    process.env.SPORTS_CANONICAL_LANES_ENABLED = 'true';
+
+    try {
+      await service.tick();
+      await service.tick();
+      expect(service.scheduleFixtureDateRefreshWork).toHaveBeenCalledTimes(1);
+      expect(service.scheduleLiveScoreboardWork).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previousEnabled === undefined) delete process.env.SPORTS_CANONICAL_LANES_ENABLED;
+      else process.env.SPORTS_CANONICAL_LANES_ENABLED = previousEnabled;
+    }
+  });
+});

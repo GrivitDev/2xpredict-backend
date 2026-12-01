@@ -15,6 +15,7 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { GetUser } from '../common/decorators/get-user.decorator';
 import { AdminUsersService } from './admin-users.service';
 import { AdminUserQueryDto } from './dto/admin-user-query.dto';
+import { AdminUserHistoryQueryDto } from './dto/admin-user-history-query.dto';
 import { SuspendUserDto } from './dto/suspend-user.dto';
 
 @Controller('admin/users')
@@ -49,62 +50,49 @@ export class AdminUsersController {
   @Get(':id/bet-lab/tickets')
   getBetLabTickets(
     @Param('id') id: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-    @Query('status') status?: string,
+    @Query() query: AdminUserHistoryQueryDto,
   ) {
     this.assertObjectId(id);
-    return this.adminUsersService.getBetLabTickets(id, page, limit, status);
+    return this.adminUsersService.getBetLabTickets(
+      id,
+      query.page,
+      query.limit,
+      query.status,
+    );
   }
 
   @Get(':id/bet-lab/ledger')
-  getBetLabLedger(
-    @Param('id') id: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-  ) {
+  getBetLabLedger(@Param('id') id: string, @Query() query: AdminUserQueryDto) {
     this.assertObjectId(id);
-    return this.adminUsersService.getBetLabLedger(id, page, limit);
+    return this.adminUsersService.getBetLabLedger(id, query.page, query.limit);
   }
 
   @Get(':id/referrals')
-  getReferrals(
-    @Param('id') id: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-  ) {
+  getReferrals(@Param('id') id: string, @Query() query: AdminUserQueryDto) {
     this.assertObjectId(id);
-    return this.adminUsersService.getReferrals(id, page, limit);
+    return this.adminUsersService.getReferrals(id, query.page, query.limit);
   }
 
   @Get(':id/promotions/rewards')
-  getPromotionRewards(
-    @Param('id') id: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-  ) {
+  getPromotionRewards(@Param('id') id: string, @Query() query: AdminUserQueryDto) {
     this.assertObjectId(id);
-    return this.adminUsersService.getPromotionRewards(id, page, limit);
+    return this.adminUsersService.getPromotionRewards(id, query.page, query.limit);
   }
 
   @Get(':id/bonuses')
-  getBonuses(
-    @Param('id') id: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-  ) {
+  getBonuses(@Param('id') id: string, @Query() query: AdminUserQueryDto) {
     this.assertObjectId(id);
-    return this.adminUsersService.getBonuses(id, page, limit);
+    return this.adminUsersService.getBonuses(id, query.page, query.limit);
   }
 
   @Get(':id/audit')
-  getAuditHistory(
-    @Param('id') id: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-  ) {
+  getAuditHistory(@Param('id') id: string, @Query() query: AdminUserQueryDto) {
     this.assertObjectId(id);
-    return this.adminUsersService.getAuditHistory(id, Number(page) || 1, Number(limit) || 20);
+    return this.adminUsersService.getAuditHistory(
+      id,
+      query.page ?? 1,
+      query.limit ?? 20,
+    );
   }
 
   @Patch(':id/suspend')

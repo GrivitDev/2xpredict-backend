@@ -70,6 +70,10 @@ export class SportsYoutubeHighlight implements Omit<SportsYoutubeHighlightRecord
 export const SportsYoutubeHighlightSchema = SchemaFactory.createForClass(SportsYoutubeHighlight);
 SportsYoutubeHighlightSchema.index({ status: 1, nextRetryAt: 1, createdAt: 1 });
 SportsYoutubeHighlightSchema.index({ competitionId: 1, status: 1 });
+// Supports public FOUND-highlight pagination without scanning unrelated retry states.
+SportsYoutubeHighlightSchema.index({ status: 1, publishedAt: -1, _id: -1 });
+SportsYoutubeHighlightSchema.index({ competitionId: 1, status: 1, publishedAt: -1, _id: -1 });
+
 
 
 

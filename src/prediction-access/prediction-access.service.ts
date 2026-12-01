@@ -474,10 +474,14 @@ export class PredictionAccessService {
       input.includePast === true,
     );
 
+    // The query is already narrowed to entitlement-approved prediction IDs
+    // (or to the explicitly requested fixture/market). Do not impose an
+    // arbitrary 100,000-document ceiling here: visibility is further filtered
+    // in memory by the authoritative Pick Center selection references, and a
+    // hard cap silently truncates valid results and corrupts pagination totals.
     const rawMarkets: any[] = await this.marketPredictionModel
       .find(marketQuery)
       .sort({ fixtureDate: 1, marketName: 1 })
-      .limit(100000)
       .lean()
       .exec();
     const visible = rawMarkets
@@ -3113,6 +3117,7 @@ export class PredictionAccessService {
     return new Date(timestamp).toISOString().slice(0, 10);
   }
 }
+
 
 
 

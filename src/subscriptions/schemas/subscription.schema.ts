@@ -51,4 +51,17 @@ export class Subscription {
 export const SubscriptionSchema = SchemaFactory.createForClass(Subscription);
 SubscriptionSchema.index({ sourceReference: 1 }, { unique: true, sparse: true });
 
+// User entitlement resolution: current terms and due queued terms.
+SubscriptionSchema.index(
+  { userId: 1, isActive: 1, startDate: -1, expiryDate: 1 },
+  { name: 'idx_subscription_user_entitlement' },
+);
+
+// Global active/queued entitlement scans used by plan access and admin filters.
+SubscriptionSchema.index(
+  { isActive: 1, startDate: 1, expiryDate: 1 },
+  { name: 'idx_subscription_entitlement_window' },
+);
+
+
 

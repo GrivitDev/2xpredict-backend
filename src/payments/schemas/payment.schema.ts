@@ -100,6 +100,26 @@ export class Payment {
 export const PaymentSchema = SchemaFactory.createForClass(Payment);
 
 PaymentSchema.index({ promoId: 1, createdAt: -1 });
+
+// User payment history, summaries and active-payment lookups.
+PaymentSchema.index(
+  { userId: 1, type: 1, createdAt: -1 },
+  { name: 'idx_payment_user_type_created' },
+);
+PaymentSchema.index(
+  { userId: 1, status: 1, createdAt: -1 },
+  { name: 'idx_payment_user_status_created' },
+);
+
+// Admin pending-payment queue, ordered newest first.
+PaymentSchema.index(
+  { status: 1, type: 1, createdAt: -1 },
+  { name: 'idx_payment_status_type_created' },
+);
+PaymentSchema.index(
+  { status: 1, type: 1, currency: 1 },
+  { name: 'idx_payment_revenue_summary' },
+);
 PaymentSchema.index(
   { activeRequestKey: 1 },
   {
@@ -112,4 +132,6 @@ PaymentSchema.index(
   { status: 1, processingLeaseExpiresAt: 1, createdAt: 1 },
   { name: 'idx_payment_processing_recovery' },
 );
+
+
 

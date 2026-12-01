@@ -445,21 +445,18 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
 
       const fixtures = result.items;
       this.lastBatchSize = fixtures.length;
+      const candidates = fixtures.filter((fixture) =>
+        this.isWithinPricingWindow(fixture) && this.isCheckpointableFixture(fixture),
+      );
+      const skipped = fixtures.length - candidates.length;
       let scheduled = 0;
-      let skipped = 0;
       let failed = 0;
-      for (const fixture of fixtures) {
-        if (this.stopping) break;
-        if (!this.isWithinPricingWindow(fixture) || !this.isCheckpointableFixture(fixture)) {
-          skipped += 1;
-          continue;
-        }
+      if (!this.stopping && candidates.length) {
         try {
-          const created = await this.enqueueCheckpointJob(fixture);
-          if (created) scheduled += 1;
+          scheduled = await this.enqueueCheckpointJobs(candidates);
         } catch (error) {
-          failed += 1;
-          this.logger.warn(`Could not schedule Grivit T-80 checkpoint for fixture ${fixture.id}: ${this.errorMessage(error)}`);
+          failed = candidates.length;
+          this.logger.warn(`Could not schedule Grivit T-80 checkpoint batch (${candidates.length} fixtures): ${this.errorMessage(error)}`);
         }
       }
       if (this.stopping) return;
@@ -525,60 +522,108 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async enqueueCheckpointJob(fixture: SportsFixtureRecord): Promise<boolean> {
-    const fixtureId = String(fixture.id ?? '').trim();
-    const kickoffAt = this.toDate(fixture.kickoffAt);
-    if (!fixtureId || !kickoffAt) return false;
-    const scheduledFor = getGrivitCheckpointSchedule(kickoffAt, new Date());
-    if (!scheduledFor) return false;
-
-    const checkpointAt = getGrivitCheckpointAt(kickoffAt);
-    if (!checkpointAt) return false;
-    const expiresAt = this.toDate((fixture as any).retentionExpiresAt) ?? undefined;
-    const checkpointId = createHash('sha256')
-      .update(`${fixtureId}|${kickoffAt.toISOString()}|${ODDS_CONFIG.modelVersion}`)
-      .digest('hex');
-
-    const existing = await this.checkpointModel.findOne({ eventId: fixtureId }).lean().exec() as Record<string, any> | null;
-    if (existing?.status === 'COMPLETE' && (Number(existing.selectionCount ?? 0) > 0 || String(existing.checkpointId) === checkpointId)) return false;
-    if (existing && String(existing.checkpointId) === checkpointId) return false;
-
-    if (existing) {
-      const activeLeaseExpiresAt = this.toDate(existing.leaseExpiresAt);
-      if (existing.status === 'PRICING' && activeLeaseExpiresAt && activeLeaseExpiresAt.getTime() > Date.now()) {
-        return false;
-      }
-      await this.checkpointModel.updateOne(
-        { eventId: fixtureId, checkpointId: existing.checkpointId },
-        {
-          $set: {
-            checkpointId,
-            expectedKickoffAt: kickoffAt,
-            checkpointAt,
-            status: 'PENDING',
-            ...(expiresAt ? { expiresAt } : {}),
-          },
-          $unset: { ownerId: 1, leaseExpiresAt: 1, failureReason: 1, failedAt: 1 },
-        },
-      ).exec();
-      return true;
-    }
-
-    try {
-      await this.checkpointModel.create({
-        eventId: fixtureId,
-        checkpointId,
-        expectedKickoffAt: kickoffAt,
+  /**
+   * Reconcile one bounded Sports page against the checkpoint ledger. Existing
+   * checkpoint state is fetched once and all eligible inserts/updates are sent
+   * as one unordered bulk write instead of issuing a findOne plus write for
+   * every fixture in the page.
+   */
+  private async enqueueCheckpointJobs(fixtures: SportsFixtureRecord[]): Promise<number> {
+    const now = new Date();
+    const candidates = fixtures.flatMap((fixture) => {
+      const eventId = String(fixture.id ?? '').trim();
+      const kickoffAt = this.toDate(fixture.kickoffAt);
+      if (!eventId || !kickoffAt) return [];
+      const scheduledFor = getGrivitCheckpointSchedule(kickoffAt, now);
+      const checkpointAt = getGrivitCheckpointAt(kickoffAt);
+      if (!scheduledFor || !checkpointAt) return [];
+      const checkpointId = createHash('sha256')
+        .update(`${eventId}|${kickoffAt.toISOString()}|${ODDS_CONFIG.modelVersion}`)
+        .digest('hex');
+      return [{
+        eventId,
+        kickoffAt,
         checkpointAt,
+        checkpointId,
+        expiresAt: this.toDate((fixture as any).retentionExpiresAt) ?? undefined,
+      }];
+    });
+    if (!candidates.length) return 0;
+
+    const eventIds = candidates.map((item) => item.eventId);
+    const existingRows = await this.checkpointModel.find({ eventId: { $in: eventIds } })
+      .select('eventId checkpointId status selectionCount leaseExpiresAt')
+      .lean()
+      .exec() as Array<Record<string, any>>;
+    const existingByEvent = new Map(existingRows.map((row) => [String(row.eventId), row]));
+    const operations: any[] = [];
+
+    for (const candidate of candidates) {
+      const existing = existingByEvent.get(candidate.eventId);
+      if (existing?.status === 'COMPLETE'
+        && (Number(existing.selectionCount ?? 0) > 0
+          || String(existing.checkpointId) === candidate.checkpointId)) {
+        continue;
+      }
+      if (existing && String(existing.checkpointId) === candidate.checkpointId) continue;
+
+      const checkpointFields = {
+        checkpointId: candidate.checkpointId,
+        expectedKickoffAt: candidate.kickoffAt,
+        checkpointAt: candidate.checkpointAt,
         status: 'PENDING',
-        attempts: 0,
-        ...(expiresAt ? { expiresAt } : {}),
-      });
-      return true;
-    } catch (error) {
-      if (Number((error as any)?.code) === 11000) return false;
-      throw error;
+        ...(candidate.expiresAt ? { expiresAt: candidate.expiresAt } : {}),
+      };
+
+      if (existing) {
+        const leaseExpiresAt = this.toDate(existing.leaseExpiresAt);
+        if (existing.status === 'PRICING' && leaseExpiresAt && leaseExpiresAt.getTime() > now.getTime()) {
+          continue;
+        }
+        operations.push({
+          updateOne: {
+            filter: {
+              eventId: candidate.eventId,
+              checkpointId: existing.checkpointId,
+              $or: [
+                { status: { $ne: 'PRICING' } },
+                { leaseExpiresAt: { $lte: now } },
+                { leaseExpiresAt: { $exists: false } },
+                { leaseExpiresAt: null },
+              ],
+            },
+            update: {
+              $set: checkpointFields,
+              $unset: { ownerId: 1, leaseExpiresAt: 1, failureReason: 1, failedAt: 1 },
+            },
+            upsert: false,
+          },
+        });
+      } else {
+        operations.push({
+          updateOne: {
+            filter: { eventId: candidate.eventId },
+            update: {
+              $setOnInsert: {
+                eventId: candidate.eventId,
+                ...checkpointFields,
+                attempts: 0,
+              },
+            },
+            upsert: true,
+          },
+        });
+      }
     }
+
+    if (!operations.length) return 0;
+    const result = await this.checkpointModel.bulkWrite(operations, { ordered: false });
+    return Number(result.modifiedCount ?? 0) + Number(result.upsertedCount ?? 0);
+  }
+
+  /** Single-fixture compatibility path used when a due job detects a kickoff change. */
+  private async enqueueCheckpointJob(fixture: SportsFixtureRecord): Promise<boolean> {
+    return (await this.enqueueCheckpointJobs([fixture])) > 0;
   }
 
   private isCheckpointableFixture(fixture: SportsFixtureRecord): boolean {
@@ -744,6 +789,7 @@ export class OddsWorkerService implements OnModuleInit, OnModuleDestroy {
     return error instanceof Error ? error.message : String(error);
   }
 }
+
 
 
 

@@ -39,7 +39,7 @@ describe('PredictionQueueService legacy queue compatibility', () => {
     };
     const sportsRead = {
       getFixtures: jest.fn().mockResolvedValue({ items: [fixture] }),
-      getCompetition: jest.fn().mockResolvedValue(null),
+      getCompetitionRegionsByIdentifiers: jest.fn().mockResolvedValue([]),
     };
     const revisions = {
       getCurrentRevisions: jest.fn(async (_entity: string, ids: string[]) =>
@@ -70,5 +70,6 @@ describe('PredictionQueueService legacy queue compatibility', () => {
     expect(operation.update).not.toHaveProperty('$setOnInsert');
   });
 });
+
 
 

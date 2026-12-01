@@ -21,55 +21,127 @@ export class SportsNewsController {
   ) {
     const limit = this.parseLimit(limitValue);
     const before = beforeValue ? new Date(beforeValue) : undefined;
-    if (before && !Number.isFinite(before.getTime())) throw new BadRequestException('Invalid before date.');
+    if (before && !Number.isFinite(before.getTime())) {
+      throw new BadRequestException('Invalid before date.');
+    }
 
-    const filter: Record<string, unknown> = { 'rawPayload.news.articles.0': { $exists: true } };
-    if (competitionId?.trim()) filter.competitionId = competitionId.trim();
-    if (before) filter.lastCollectedAt = { $lte: before };
+    const summaryMatch: Record<string, unknown> = {
+      'rawPayload.news.articles.0': { $exists: true },
+    };
+    if (competitionId?.trim()) summaryMatch.competitionId = competitionId.trim();
+    if (before) summaryMatch.lastCollectedAt = { $lte: before };
 
-    const summaries = await this.summaryModel.find(filter)
-      .sort({ lastCollectedAt: -1 }).limit(250)
-      .select('fixtureId espnEventId competitionId rawPayload.news lastCollectedAt')
-      .lean().exec();
+    const articleMatch: Record<string, unknown> = {};
+    if (teamId?.trim()) {
+      const id = teamId.trim();
+      articleMatch.$or = [
+        { 'article.teamIds': id },
+        { 'article.teams.id': id },
+        { 'article.teams.teamId': id },
+      ];
+    }
 
-    const articles = summaries.flatMap((summary: any) =>
-      (Array.isArray(summary.rawPayload?.news?.articles) ? summary.rawPayload.news.articles : [])
-        .map((article: any) => ({
-          ...article,
-          fixtureId: summary.fixtureId,
-          espnEventId: summary.espnEventId,
-          competitionId: summary.competitionId,
-          collectedAt: summary.lastCollectedAt,
-        })),
-    ).filter((article: any) => {
-      if (!teamId?.trim()) return true;
-      const teamIds = [
-        ...(Array.isArray(article.teamIds) ? article.teamIds : []),
-        ...(Array.isArray(article.teams) ? article.teams.map((team: any) => String(team?.id ?? team?.teamId ?? '')) : []),
-      ].map(String);
-      return teamIds.includes(teamId.trim());
-    }).sort((a: any, b: any) => new Date(b.published ?? b.publishedAt ?? b.collectedAt).getTime()
-      - new Date(a.published ?? a.publishedAt ?? a.collectedAt).getTime());
+    const [result = { data: [], total: [] }] = await this.summaryModel.aggregate([
+      { $match: summaryMatch },
+      { $unwind: '$rawPayload.news.articles' },
+      {
+        $project: {
+          _id: 0,
+          article: '$rawPayload.news.articles',
+          fixtureId: 1,
+          espnEventId: 1,
+          competitionId: 1,
+          collectedAt: '$lastCollectedAt',
+        },
+      },
+      ...(Object.keys(articleMatch).length ? [{ $match: articleMatch }] : []),
+      {
+        $addFields: {
+          _sortPublishedAt: {
+            $ifNull: ['$article.published', { $ifNull: ['$article.publishedAt', '$collectedAt'] }],
+          },
+        },
+      },
+      {
+        $facet: {
+          data: [
+            { $sort: { _sortPublishedAt: -1 } },
+            { $limit: limit },
+            {
+              $replaceRoot: {
+                newRoot: {
+                  $mergeObjects: [
+                    '$article',
+                    {
+                      fixtureId: '$fixtureId',
+                      espnEventId: '$espnEventId',
+                      competitionId: '$competitionId',
+                      collectedAt: '$collectedAt',
+                    },
+                  ],
+                },
+              },
+            },
+          ],
+          total: [{ $count: 'count' }],
+        },
+      },
+    ]).exec();
 
-    return { data: articles.slice(0, limit), total: articles.length, limit };
+    return {
+      data: result.data ?? [],
+      total: Number(result.total?.[0]?.count ?? 0),
+      limit,
+    };
   }
 
   @Get(':articleId')
   async getArticle(@Param('articleId') articleId: string) {
-    const summaries = await this.summaryModel.find({ 'rawPayload.news.articles.0': { $exists: true } })
-      .sort({ lastCollectedAt: -1 }).limit(500)
-      .select('fixtureId espnEventId competitionId rawPayload.news lastCollectedAt')
-      .lean().exec();
-    for (const summary of summaries as any[]) {
-      const articles = Array.isArray(summary.rawPayload?.news?.articles) ? summary.rawPayload.news.articles : [];
-      const article = articles.find((item: any) =>
-        String(item?.id ?? item?.uid ?? item?.links?.web?.href ?? '') === articleId,
-      );
-      if (article) return {
-        ...article, fixtureId: summary.fixtureId, espnEventId: summary.espnEventId,
-        competitionId: summary.competitionId, collectedAt: summary.lastCollectedAt,
-      };
-    }
+    const [article] = await this.summaryModel.aggregate([
+      { $match: { 'rawPayload.news.articles.0': { $exists: true } } },
+      { $unwind: '$rawPayload.news.articles' },
+      {
+        $addFields: {
+          _articleId: {
+            $toString: {
+              $ifNull: [
+                '$rawPayload.news.articles.id',
+                { $ifNull: ['$rawPayload.news.articles.uid', '$rawPayload.news.articles.links.web.href'] },
+              ],
+            },
+          },
+        },
+      },
+      { $match: { _articleId: articleId } },
+      { $limit: 1 },
+      {
+        $project: {
+          _id: 0,
+          article: '$rawPayload.news.articles',
+          fixtureId: 1,
+          espnEventId: 1,
+          competitionId: 1,
+          collectedAt: '$lastCollectedAt',
+        },
+      },
+      {
+        $replaceRoot: {
+          newRoot: {
+            $mergeObjects: [
+              '$article',
+              {
+                fixtureId: '$fixtureId',
+                espnEventId: '$espnEventId',
+                competitionId: '$competitionId',
+                collectedAt: '$collectedAt',
+              },
+            ],
+          },
+        },
+      },
+    ]).exec();
+
+    if (article) return article;
     throw new NotFoundException('News article not found in collected Summary payloads.');
   }
 
@@ -82,5 +154,3 @@ export class SportsNewsController {
     return parsed;
   }
 }
-
-

@@ -6,11 +6,19 @@ import { SystemMonitorService } from './system-monitor.service';
 import { SystemMonitorStorageService } from './system-monitor-storage.service';
 import { SystemMonitorDatabaseTrackerService } from './system-monitor-database-tracker.service';
 import { SystemMonitorPerformanceService } from './system-monitor-performance.service';
+import { AdminMonitorSnapshotCache } from './admin-monitor-snapshot-cache.util';
 
 @Controller('admin/system-monitor')
 @Roles('admin')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class SystemMonitorController {
+  /**
+   * The admin dashboard combines several monitoring reads. Coalesce concurrent
+   * requests and reuse the assembled read-only snapshot briefly so dashboard
+   * polling does not repeatedly rebuild the same response.
+   */
+  private readonly dashboardSnapshotCache = new AdminMonitorSnapshotCache<unknown>(5_000);
+
   constructor(
     private readonly systemMonitorService: SystemMonitorService,
     private readonly storageService: SystemMonitorStorageService,
@@ -18,33 +26,35 @@ export class SystemMonitorController {
     private readonly performanceMonitor: SystemMonitorPerformanceService,
   ) {}
 
-  @Get() async getDashboard(): Promise<unknown> {
-    const [systemResult, database, storage] = await Promise.all([
-      this.systemMonitorService.getDashboard(),
-      this.storageService.getDatabaseHealth(),
-      this.storageService.getStorageStats().catch((error) => ({
-        error: error instanceof Error ? error.message : String(error),
-      })),
-    ]);
-    const system = systemResult as Record<string, any>;
-    const databaseStatus = String((database as any)?.status ?? 'UNKNOWN');
-    const currentStatus = String(system.system?.status ?? 'ONLINE');
-    const overallStatus = databaseStatus === 'FAILED' || currentStatus === 'FAILED'
-      ? 'FAILED'
-      : databaseStatus === 'DEGRADED' || currentStatus === 'DEGRADED'
-        ? 'DEGRADED'
-        : databaseStatus === 'UNKNOWN' && currentStatus === 'ONLINE'
-          ? 'UNKNOWN'
-          : currentStatus;
-    return {
-      ...system,
-      system: { ...(system.system ?? {}), status: overallStatus },
-      database: {
-        ...(database as Record<string, unknown>),
-        storage: storage && !('error' in storage) ? storage : undefined,
-        storageError: storage && 'error' in storage ? storage.error : undefined,
-      },
-    };
+  @Get() getDashboard(): Promise<unknown> {
+    return this.dashboardSnapshotCache.getOrRefresh(async () => {
+      const [systemResult, database, storage] = await Promise.all([
+        this.systemMonitorService.getDashboard(),
+        this.storageService.getDatabaseHealth(),
+        this.storageService.getStorageStats().catch((error) => ({
+          error: error instanceof Error ? error.message : String(error),
+        })),
+      ]);
+      const system = systemResult as Record<string, any>;
+      const databaseStatus = String((database as any)?.status ?? 'UNKNOWN');
+      const currentStatus = String(system.system?.status ?? 'ONLINE');
+      const overallStatus = databaseStatus === 'FAILED' || currentStatus === 'FAILED'
+        ? 'FAILED'
+        : databaseStatus === 'DEGRADED' || currentStatus === 'DEGRADED'
+          ? 'DEGRADED'
+          : databaseStatus === 'UNKNOWN' && currentStatus === 'ONLINE'
+            ? 'UNKNOWN'
+            : currentStatus;
+      return {
+        ...system,
+        system: { ...(system.system ?? {}), status: overallStatus },
+        database: {
+          ...(database as Record<string, unknown>),
+          storage: storage && !('error' in storage) ? storage : undefined,
+          storageError: storage && 'error' in storage ? storage.error : undefined,
+        },
+      };
+    });
   }
   @Get('coverage') getCoverage() { return this.systemMonitorService.getCoverage(); }
   @Get('modules') getModules(@Query('status') status?: string, @Query('level') level?: 'deep' | 'health', @Query('critical') critical?: string) {
@@ -89,3 +99,4 @@ export class SystemMonitorController {
     });
   }
 }
+

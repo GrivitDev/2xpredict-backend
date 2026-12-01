@@ -81,3 +81,10 @@ export class Referral {
 
 export const ReferralSchema = SchemaFactory.createForClass(Referral);
 
+// Supports the user's referral history ordering and referral-stat aggregation.
+ReferralSchema.index(
+  { referrerId: 1, createdAt: -1 },
+  { name: 'referral_referrer_created_at' },
+);
+
+

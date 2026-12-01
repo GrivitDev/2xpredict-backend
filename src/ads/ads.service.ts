@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { Model, PipelineStage, Types } from 'mongoose';
 import { createHash, randomUUID } from 'node:crypto';
 import { Ad, AdDocument } from './schemas/ad.schema';
 import { AdEvent } from './schemas/ad-event.schema';
@@ -48,6 +48,9 @@ import {
 } from './interfaces/ad-content-visibility.interface';
 
 type AnyRecord = Record<string, any>;
+
+// Keep linked-content database lookups bounded when multiple ads are eligible.
+const AD_CONTENT_RESOLUTION_CONCURRENCY = 8;
 type EventCounts = {
   impressions: number;
   clicks: number;
@@ -486,17 +489,19 @@ export class AdsService {
       if (displays.length) eligible.push({ ...ad, matchingDisplays: displays });
     }
 
-    const resolved = await Promise.all(
-      eligible.map(async (ad) => {
+    const resolved = await this.mapWithConcurrency(
+      eligible,
+      AD_CONTENT_RESOLUTION_CONCURRENCY,
+      async (ad) => {
         const dynamic = await this.resolveLinkedContent(ad);
         if (!dynamic) return null;
         const visibility = this.visibilityFor(ad, audience);
         const content = this.projectContent(dynamic, visibility);
-        const display = (ad.matchingDisplays as AnyRecord[]).sort(
+        const display = [...(ad.matchingDisplays as AnyRecord[])].sort(
           (a, b) => Number(a.displayOrder ?? 1) - Number(b.displayOrder ?? 1),
         );
         return { ...this.publicAd(ad, visibility), display, content };
-      }),
+      },
     );
     return resolved.filter((item) => item !== null) as AnyRecord[];
   }
@@ -901,225 +906,140 @@ export class AdsService {
 
   async getAnalytics(query: AdAnalyticsQueryDto = {}) {
     const match = this.buildEventDateMatch(query);
-    const [
-      totalAds,
-      activeAds,
-      grouped,
-      conversionValueByCurrency,
-      byDay,
-      byPosition,
-      byAudience,
-      byPage,
-      byDevice,
-      topAds,
-    ] = await Promise.all([
+    const [totalAds, activeAds, [facet = {}]] = await Promise.all([
       this.adModel.countDocuments({}).exec(),
       this.adModel.countDocuments({ isActive: true }).exec(),
       this.eventModel
         .aggregate([
           { $match: match },
           {
-            $group: {
-              _id: '$type',
-              count: { $sum: 1 },
-              conversionValue: { $sum: { $ifNull: ['$conversionValue', 0] } },
-            },
-          },
-        ])
-        .exec(),
-      this.eventModel
-        .aggregate([
-          { $match: { ...match, type: AdEventType.CONVERSION } },
-          {
-            $group: {
-              _id: { $ifNull: ['$currency', 'UNKNOWN'] },
-              events: { $sum: 1 },
-              value: { $sum: { $ifNull: ['$conversionValue', 0] } },
-            },
-          },
-          { $sort: { _id: 1 } },
-        ])
-        .exec(),
-      this.eventModel
-        .aggregate([
-          { $match: match },
-          {
-            $group: {
-              _id: {
-                $dateToString: {
-                  format: '%Y-%m-%d',
-                  date: '$createdAt',
-                  timezone: 'Africa/Lagos',
+            $facet: {
+              grouped: [
+                {
+                  $group: {
+                    _id: '$type',
+                    count: { $sum: 1 },
+                    conversionValue: {
+                      $sum: { $ifNull: ['$conversionValue', 0] },
+                    },
+                  },
                 },
-              },
-              impressions: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.IMPRESSION] }, 1, 0],
+              ],
+              conversionValueByCurrency: [
+                { $match: { type: AdEventType.CONVERSION } },
+                {
+                  $group: {
+                    _id: { $ifNull: ['$currency', 'UNKNOWN'] },
+                    events: { $sum: 1 },
+                    value: { $sum: { $ifNull: ['$conversionValue', 0] } },
+                  },
                 },
-              },
-              clicks: {
-                $sum: { $cond: [{ $eq: ['$type', AdEventType.CLICK] }, 1, 0] },
-              },
-              conversions: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.CONVERSION] }, 1, 0],
+                { $sort: { _id: 1 } },
+              ],
+              byDay: [
+                {
+                  $group: {
+                    _id: {
+                      $dateToString: {
+                        format: '%Y-%m-%d',
+                        date: '$createdAt',
+                        timezone: 'Africa/Lagos',
+                      },
+                    },
+                    impressions: {
+                      $sum: {
+                        $cond: [
+                          { $eq: ['$type', AdEventType.IMPRESSION] },
+                          1,
+                          0,
+                        ],
+                      },
+                    },
+                    clicks: {
+                      $sum: {
+                        $cond: [{ $eq: ['$type', AdEventType.CLICK] }, 1, 0],
+                      },
+                    },
+                    conversions: {
+                      $sum: {
+                        $cond: [
+                          { $eq: ['$type', AdEventType.CONVERSION] },
+                          1,
+                          0,
+                        ],
+                      },
+                    },
+                    dismissals: {
+                      $sum: {
+                        $cond: [{ $eq: ['$type', AdEventType.DISMISS] }, 1, 0],
+                      },
+                    },
+                  },
                 },
-              },
-              dismissals: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.DISMISS] }, 1, 0],
+                { $sort: { _id: 1 } },
+              ],
+              byPosition: this.adEventDimensionPipeline('position'),
+              byAudience: this.adEventDimensionPipeline('audience'),
+              byPage: this.adEventDimensionPipeline('page'),
+              byDevice: this.adEventDimensionPipeline('device'),
+              topAds: [
+                {
+                  $group: {
+                    _id: '$adId',
+                    impressions: {
+                      $sum: {
+                        $cond: [
+                          { $eq: ['$type', AdEventType.IMPRESSION] },
+                          1,
+                          0,
+                        ],
+                      },
+                    },
+                    clicks: {
+                      $sum: {
+                        $cond: [{ $eq: ['$type', AdEventType.CLICK] }, 1, 0],
+                      },
+                    },
+                    conversions: {
+                      $sum: {
+                        $cond: [
+                          { $eq: ['$type', AdEventType.CONVERSION] },
+                          1,
+                          0,
+                        ],
+                      },
+                    },
+                  },
                 },
-              },
-            },
-          },
-          { $sort: { _id: 1 } },
-        ])
-        .exec(),
-      this.eventModel
-        .aggregate([
-          { $match: { ...match, position: { $exists: true } } },
-          {
-            $group: {
-              _id: '$position',
-              events: { $sum: 1 },
-              impressions: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.IMPRESSION] }, 1, 0],
+                { $sort: { impressions: -1, clicks: -1 } },
+                { $limit: 10 },
+                {
+                  $lookup: {
+                    from: 'ads',
+                    localField: '_id',
+                    foreignField: '_id',
+                    as: 'ad',
+                  },
                 },
-              },
-              clicks: {
-                $sum: { $cond: [{ $eq: ['$type', AdEventType.CLICK] }, 1, 0] },
-              },
-              conversions: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.CONVERSION] }, 1, 0],
+                { $unwind: { path: '$ad', preserveNullAndEmptyArrays: true } },
+                {
+                  $project: {
+                    adId: { $toString: '$_id' },
+                    title: '$ad.title',
+                    type: '$ad.type',
+                    impressions: 1,
+                    clicks: 1,
+                    conversions: 1,
+                  },
                 },
-              },
-            },
-          },
-          { $sort: { events: -1 } },
-        ])
-        .exec(),
-      this.eventModel
-        .aggregate([
-          { $match: { ...match, audience: { $exists: true } } },
-          {
-            $group: {
-              _id: '$audience',
-              events: { $sum: 1 },
-              impressions: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.IMPRESSION] }, 1, 0],
-                },
-              },
-              clicks: {
-                $sum: { $cond: [{ $eq: ['$type', AdEventType.CLICK] }, 1, 0] },
-              },
-              conversions: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.CONVERSION] }, 1, 0],
-                },
-              },
-            },
-          },
-          { $sort: { events: -1 } },
-        ])
-        .exec(),
-      this.eventModel
-        .aggregate([
-          { $match: { ...match, page: { $exists: true } } },
-          {
-            $group: {
-              _id: '$page',
-              events: { $sum: 1 },
-              impressions: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.IMPRESSION] }, 1, 0],
-                },
-              },
-              clicks: {
-                $sum: { $cond: [{ $eq: ['$type', AdEventType.CLICK] }, 1, 0] },
-              },
-              conversions: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.CONVERSION] }, 1, 0],
-                },
-              },
-            },
-          },
-          { $sort: { events: -1 } },
-        ])
-        .exec(),
-      this.eventModel
-        .aggregate([
-          { $match: { ...match, device: { $exists: true } } },
-          {
-            $group: {
-              _id: '$device',
-              events: { $sum: 1 },
-              impressions: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.IMPRESSION] }, 1, 0],
-                },
-              },
-              clicks: {
-                $sum: { $cond: [{ $eq: ['$type', AdEventType.CLICK] }, 1, 0] },
-              },
-              conversions: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.CONVERSION] }, 1, 0],
-                },
-              },
-            },
-          },
-          { $sort: { events: -1 } },
-        ])
-        .exec(),
-      this.eventModel
-        .aggregate([
-          { $match: match },
-          {
-            $group: {
-              _id: '$adId',
-              impressions: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.IMPRESSION] }, 1, 0],
-                },
-              },
-              clicks: {
-                $sum: { $cond: [{ $eq: ['$type', AdEventType.CLICK] }, 1, 0] },
-              },
-              conversions: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.CONVERSION] }, 1, 0],
-                },
-              },
-            },
-          },
-          { $sort: { impressions: -1, clicks: -1 } },
-          { $limit: 10 },
-          {
-            $lookup: {
-              from: 'ads',
-              localField: '_id',
-              foreignField: '_id',
-              as: 'ad',
-            },
-          },
-          { $unwind: { path: '$ad', preserveNullAndEmptyArrays: true } },
-          {
-            $project: {
-              adId: { $toString: '$_id' },
-              title: '$ad.title',
-              type: '$ad.type',
-              impressions: 1,
-              clicks: 1,
-              conversions: 1,
+              ],
             },
           },
         ])
         .exec(),
     ]);
+
+    const grouped = facet.grouped ?? [];
     const counts: EventCounts = {
       impressions: 0,
       clicks: 0,
@@ -1135,22 +1055,22 @@ export class AdsService {
       if (row._id === AdEventType.DISMISS)
         counts.dismissals = Number(row.count ?? 0);
     }
+
     return {
       totalAds,
       activeAds,
       ...counts,
       ctr: this.percentage(counts.clicks, counts.impressions),
       conversionRate: this.percentage(counts.conversions, counts.clicks),
-      // Currency-separated values avoid summing NGN and USD as though they were interchangeable.
-      conversionValueByCurrency,
+      conversionValueByCurrency: facet.conversionValueByCurrency ?? [],
       events: grouped,
       byType: grouped,
-      byDay,
-      byPosition,
-      byAudience,
-      byPage,
-      byDevice,
-      topAds,
+      byDay: facet.byDay ?? [],
+      byPosition: facet.byPosition ?? [],
+      byAudience: facet.byAudience ?? [],
+      byPage: facet.byPage ?? [],
+      byDevice: facet.byDevice ?? [],
+      topAds: facet.topAds ?? [],
       range: this.rangeDescription(query),
     };
   }
@@ -1171,103 +1091,77 @@ export class AdsService {
       .lean()
       .exec();
     if (!ad) throw new NotFoundException('Advertisement not found.');
+
     const match = {
       ...this.buildEventDateMatch(query),
       adId: new Types.ObjectId(id),
     };
-    const [
-      grouped,
-      conversionValueByCurrency,
-      byDay,
-      byAudience,
-      byPosition,
-      byPage,
-      byDevice,
-    ] = await Promise.all([
-      this.eventModel
-        .aggregate([
-          { $match: match },
-          {
-            $group: {
-              _id: '$type',
-              count: { $sum: 1 },
-              conversionValue: { $sum: { $ifNull: ['$conversionValue', 0] } },
-            },
-          },
-        ])
-        .exec(),
-      this.eventModel
-        .aggregate([
-          { $match: { ...match, type: AdEventType.CONVERSION } },
-          {
-            $group: {
-              _id: { $ifNull: ['$currency', 'UNKNOWN'] },
-              events: { $sum: 1 },
-              value: { $sum: { $ifNull: ['$conversionValue', 0] } },
-            },
-          },
-          { $sort: { _id: 1 } },
-        ])
-        .exec(),
-      this.eventModel
-        .aggregate([
-          { $match: match },
-          {
-            $group: {
-              _id: {
-                $dateToString: {
-                  format: '%Y-%m-%d',
-                  date: '$createdAt',
-                  timezone: 'Africa/Lagos',
+    const [facet = {}] = await this.eventModel
+      .aggregate([
+        { $match: match },
+        {
+          $facet: {
+            grouped: [
+              {
+                $group: {
+                  _id: '$type',
+                  count: { $sum: 1 },
+                  conversionValue: {
+                    $sum: { $ifNull: ['$conversionValue', 0] },
+                  },
                 },
               },
-              impressions: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.IMPRESSION] }, 1, 0],
+            ],
+            conversionValueByCurrency: [
+              { $match: { type: AdEventType.CONVERSION } },
+              {
+                $group: {
+                  _id: { $ifNull: ['$currency', 'UNKNOWN'] },
+                  events: { $sum: 1 },
+                  value: { $sum: { $ifNull: ['$conversionValue', 0] } },
                 },
               },
-              clicks: {
-                $sum: { $cond: [{ $eq: ['$type', AdEventType.CLICK] }, 1, 0] },
-              },
-              conversions: {
-                $sum: {
-                  $cond: [{ $eq: ['$type', AdEventType.CONVERSION] }, 1, 0],
+              { $sort: { _id: 1 } },
+            ],
+            byDay: [
+              {
+                $group: {
+                  _id: {
+                    $dateToString: {
+                      format: '%Y-%m-%d',
+                      date: '$createdAt',
+                      timezone: 'Africa/Lagos',
+                    },
+                  },
+                  impressions: {
+                    $sum: {
+                      $cond: [{ $eq: ['$type', AdEventType.IMPRESSION] }, 1, 0],
+                    },
+                  },
+                  clicks: {
+                    $sum: {
+                      $cond: [{ $eq: ['$type', AdEventType.CLICK] }, 1, 0],
+                    },
+                  },
+                  conversions: {
+                    $sum: {
+                      $cond: [{ $eq: ['$type', AdEventType.CONVERSION] }, 1, 0],
+                    },
+                  },
                 },
               },
-            },
+              { $sort: { _id: 1 } },
+            ],
+            byAudience: this.adEventDimensionPipeline('audience', false),
+            byPosition: this.adEventDimensionPipeline('position', false),
+            byPage: this.adEventDimensionPipeline('page', false),
+            byDevice: this.adEventDimensionPipeline('device', false),
           },
-          { $sort: { _id: 1 } },
-        ])
-        .exec(),
-      this.eventModel
-        .aggregate([
-          { $match: match },
-          { $group: { _id: '$audience', count: { $sum: 1 } } },
-          { $sort: { count: -1 } },
-        ])
-        .exec(),
-      this.eventModel
-        .aggregate([
-          { $match: match },
-          { $group: { _id: '$position', count: { $sum: 1 } } },
-          { $sort: { count: -1 } },
-        ])
-        .exec(),
-      this.eventModel
-        .aggregate([
-          { $match: { ...match, page: { $exists: true } } },
-          { $group: { _id: '$page', count: { $sum: 1 } } },
-          { $sort: { count: -1 } },
-        ])
-        .exec(),
-      this.eventModel
-        .aggregate([
-          { $match: { ...match, device: { $exists: true } } },
-          { $group: { _id: '$device', count: { $sum: 1 } } },
-          { $sort: { count: -1 } },
-        ])
-        .exec(),
-    ]);
+        },
+      ])
+      .exec();
+
+    const grouped = facet.grouped ?? [];
     const counts: EventCounts = {
       impressions: 0,
       clicks: 0,
@@ -1283,22 +1177,54 @@ export class AdsService {
       if (row._id === AdEventType.DISMISS)
         counts.dismissals = Number(row.count ?? 0);
     }
+
     return {
       ad,
       ...counts,
       adId: id,
       ctr: this.percentage(counts.clicks, counts.impressions),
       conversionRate: this.percentage(counts.conversions, counts.clicks),
-      conversionValueByCurrency,
+      conversionValueByCurrency: facet.conversionValueByCurrency ?? [],
       events: grouped,
       byType: grouped,
-      byDay,
-      byAudience,
-      byPosition,
-      byPage,
-      byDevice,
+      byDay: facet.byDay ?? [],
+      byAudience: facet.byAudience ?? [],
+      byPosition: facet.byPosition ?? [],
+      byPage: facet.byPage ?? [],
+      byDevice: facet.byDevice ?? [],
       range: this.rangeDescription(query),
     };
+  }
+
+  private adEventDimensionPipeline(
+    field: 'position' | 'audience' | 'page' | 'device',
+    includeEventBreakdown = true,
+  ): Array<PipelineStage.Match | PipelineStage.Group | PipelineStage.Sort> {
+    return [
+      { $match: { [field]: { $exists: true } } },
+      {
+        $group: includeEventBreakdown
+          ? {
+              _id: `$${field}`,
+              events: { $sum: 1 },
+              impressions: {
+                $sum: {
+                  $cond: [{ $eq: ['$type', AdEventType.IMPRESSION] }, 1, 0],
+                },
+              },
+              clicks: {
+                $sum: { $cond: [{ $eq: ['$type', AdEventType.CLICK] }, 1, 0] },
+              },
+              conversions: {
+                $sum: {
+                  $cond: [{ $eq: ['$type', AdEventType.CONVERSION] }, 1, 0],
+                },
+              },
+            }
+          : { _id: `$${field}`, count: { $sum: 1 } },
+      },
+      { $sort: includeEventBreakdown ? { events: -1 } : { count: -1 } },
+    ];
   }
 
   async getAdminEvents(query: AdEventQueryDto) {
@@ -1416,6 +1342,38 @@ export class AdsService {
       }
     }
     return out;
+  }
+
+  /**
+   * Resolve independent linked-content records without issuing up to 100
+   * concurrent database reads for a single ad-delivery request. Results retain
+   * their input order so the public response ordering remains unchanged.
+   */
+  private async mapWithConcurrency<T, R>(
+    items: T[],
+    concurrency: number,
+    mapper: (item: T) => Promise<R>,
+  ): Promise<R[]> {
+    if (!items.length) return [];
+
+    const output = new Array<R>(items.length);
+    let cursor = 0;
+    const workerCount = Math.min(
+      items.length,
+      Math.max(1, Math.floor(concurrency) || 1),
+    );
+
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < items.length) {
+          const index = cursor;
+          cursor += 1;
+          output[index] = await mapper(items[index]);
+        }
+      }),
+    );
+
+    return output;
   }
 
   private async resolveLinkedContent(ad: AnyRecord): Promise<AnyRecord | null> {
@@ -2267,7 +2225,9 @@ export class AdsService {
         ...(policy?.audiences ?? {}),
       },
       frequency: policy?.frequency ?? ExternalAdFrequency.NORMAL,
-      refreshIntervalSeconds: this.normalizeExternalRefreshInterval(policy?.refreshIntervalSeconds),
+      refreshIntervalSeconds: this.normalizeExternalRefreshInterval(
+        policy?.refreshIntervalSeconds,
+      ),
       maxImpressionsPerSession: policy?.maxImpressionsPerSession ?? 3,
       maxImpressionsPerDay: policy?.maxImpressionsPerDay ?? 20,
       allowedTypes,

@@ -66,7 +66,10 @@ export interface OddsQuoteSnapshot {
   externalConsensusProbability?: number | null;
   externalDeviationPercent?: number | null;
   externalValidatedAt?: Date | null;
-  externalValidationStatus?: 'VALIDATED' | 'NO_EXTERNAL_REFERENCE' | 'REFERENCE_AVAILABLE_NO_CONSENSUS';
+  externalValidationStatus?:
+    | 'VALIDATED'
+    | 'NO_EXTERNAL_REFERENCE'
+    | 'REFERENCE_AVAILABLE_NO_CONSENSUS';
   fairOdds?: number | null;
   fairOddsBasis?: 'MODEL' | 'PRIOR';
   marketFairOdds?: number | null;
@@ -137,10 +140,15 @@ export class OddsService {
   ) {}
 
   /** Minimal readiness contract used only to price a valid fixture from priors. */
-  private createBaselineReadiness(fixture: SportsMatchReadModel['fixture']): SportsFixtureReadiness {
-    const fixtureEligible = !['POSTPONED', 'CANCELLED', 'CANCELED', 'ABANDONED'].includes(
-      String(fixture.status?.state ?? '').toUpperCase(),
-    );
+  private createBaselineReadiness(
+    fixture: SportsMatchReadModel['fixture'],
+  ): SportsFixtureReadiness {
+    const fixtureEligible = ![
+      'POSTPONED',
+      'CANCELLED',
+      'CANCELED',
+      'ABANDONED',
+    ].includes(String(fixture.status?.state ?? '').toUpperCase());
     const unavailableMeasure = {
       state: 'MISSING',
       ready: false,
@@ -148,7 +156,8 @@ export class OddsService {
       minimumSampleSize: 0,
       quality: 0,
       minimumQuality: 1,
-      reason: 'Sports team-specific evidence is not currently available; baseline pricing uses regularized football priors.',
+      reason:
+        'Sports team-specific evidence is not currently available; baseline pricing uses regularized football priors.',
     } as any;
     return {
       fixtureId: String(fixture.id),
@@ -156,35 +165,64 @@ export class OddsService {
       ...(fixture.seasonId ? { seasonId: String(fixture.seasonId) } : {}),
       checkedAt: new Date(),
       fixtureEligible,
-      scoreMatrix: { ...unavailableMeasure, homeSampleSize: 0, awaySampleSize: 0 },
-      periodMatrix: { ...unavailableMeasure, homeSampleSize: 0, awaySampleSize: 0 },
+      scoreMatrix: {
+        ...unavailableMeasure,
+        homeSampleSize: 0,
+        awaySampleSize: 0,
+      },
+      periodMatrix: {
+        ...unavailableMeasure,
+        homeSampleSize: 0,
+        awaySampleSize: 0,
+      },
       goalOrderMarkets: { ...unavailableMeasure },
       teamStatistics: {},
-      timeline: { ...unavailableMeasure, coverageRate: 0, minimumCoverageRate: 1 },
+      timeline: {
+        ...unavailableMeasure,
+        coverageRate: 0,
+        minimumCoverageRate: 1,
+      },
       eventMarkets: {
         redCard: { ...unavailableMeasure },
         penaltyAwarded: { ...unavailableMeasure },
         ownGoal: { ...unavailableMeasure },
       },
       playerMarkets: {
-        state: 'UNSUPPORTED', ready: false, sampleSize: 0, minimumSampleSize: 0,
-        quality: null, minimumQuality: 1, pricingSupported: false,
-        reason: 'Player pricing requires validated player availability and appearance evidence.',
+        state: 'UNSUPPORTED',
+        ready: false,
+        sampleSize: 0,
+        minimumSampleSize: 0,
+        quality: null,
+        minimumQuality: 1,
+        pricingSupported: false,
+        reason:
+          'Player pricing requires validated player availability and appearance evidence.',
       },
       sourceComputedAt: {
-        homeScoring: null, awayScoring: null, homeAway: null, awayAway: null,
-        competitionScoring: null, homeStatistics: null, awayStatistics: null, headToHead: null,
+        homeScoring: null,
+        awayScoring: null,
+        homeAway: null,
+        awayAway: null,
+        competitionScoring: null,
+        homeStatistics: null,
+        awayStatistics: null,
+        headToHead: null,
       },
     } as unknown as SportsFixtureReadiness;
   }
 
   /** Read one optional evidence source without blocking the baseline model. */
-  private async readOptional<T>(label: string, read: () => Promise<T>): Promise<T | null> {
+  private async readOptional<T>(
+    label: string,
+    read: () => Promise<T>,
+  ): Promise<T | null> {
     try {
       return await read();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`Odds evidence source '${label}' was unavailable; the pricing model will use its remaining inputs: ${message}`);
+      this.logger.warn(
+        `Odds evidence source '${label}' was unavailable; the pricing model will use its remaining inputs: ${message}`,
+      );
       return null;
     }
   }
@@ -193,27 +231,49 @@ export class OddsService {
    * Creates the single immutable Grivit snapshot at T-80 hours. A completed
    * checkpoint is never recalculated, even when later Sports revisions arrive.
    */
-  async refreshFixture(fixtureId: string, expectedKickoffValue?: Date | string): Promise<number> {
+  async refreshFixture(
+    fixtureId: string,
+    expectedKickoffValue?: Date | string,
+  ): Promise<number> {
     const id = clean(fixtureId);
     if (!id) return 0;
 
     const fixture = await this.sportsRead.getFixture(id);
-    if (!fixture) throw new Error(`Cannot price fixture ${id}: normalized Sports fixture is unavailable.`);
-    const expectedKickoffAt = toValidDate(expectedKickoffValue) ?? toValidDate(fixture.kickoffAt);
-    if (!expectedKickoffAt) throw new Error(`Cannot price fixture ${id}: kickoffAt is missing or invalid.`);
+    if (!fixture)
+      throw new Error(
+        `Cannot price fixture ${id}: normalized Sports fixture is unavailable.`,
+      );
+    const expectedKickoffAt =
+      toValidDate(expectedKickoffValue) ?? toValidDate(fixture.kickoffAt);
+    if (!expectedKickoffAt)
+      throw new Error(
+        `Cannot price fixture ${id}: kickoffAt is missing or invalid.`,
+      );
     const actualKickoffAt = toValidDate(fixture.kickoffAt);
-    if (!actualKickoffAt || actualKickoffAt.getTime() !== expectedKickoffAt.getTime()) {
-      throw new Error(`Fixture ${id} kickoff changed after the T-80 job was scheduled; a replacement checkpoint job is required.`);
+    if (
+      !actualKickoffAt ||
+      actualKickoffAt.getTime() !== expectedKickoffAt.getTime()
+    ) {
+      throw new Error(
+        `Fixture ${id} kickoff changed after the T-80 job was scheduled; a replacement checkpoint job is required.`,
+      );
     }
-    const checkpointAt = new Date(expectedKickoffAt.getTime() - ODDS_CONFIG.pricingCheckpointHoursBeforeKickoff * 60 * 60_000);
+    const checkpointAt = new Date(
+      expectedKickoffAt.getTime() -
+        ODDS_CONFIG.pricingCheckpointHoursBeforeKickoff * 60 * 60_000,
+    );
     const now = new Date();
     if (expectedKickoffAt.getTime() <= now.getTime()) return 0;
     if (checkpointAt.getTime() > now.getTime()) {
-      throw new Error(`Fixture ${id} T-${ODDS_CONFIG.pricingCheckpointHoursBeforeKickoff} pricing checkpoint is not due until ${checkpointAt.toISOString()}.`);
+      throw new Error(
+        `Fixture ${id} T-${ODDS_CONFIG.pricingCheckpointHoursBeforeKickoff} pricing checkpoint is not due until ${checkpointAt.toISOString()}.`,
+      );
     }
 
     const checkpointId = createHash('sha256')
-      .update(`${id}|${expectedKickoffAt.toISOString()}|${ODDS_CONFIG.modelVersion}`)
+      .update(
+        `${id}|${expectedKickoffAt.toISOString()}|${ODDS_CONFIG.modelVersion}`,
+      )
       .digest('hex');
     const ownerId = `grivit-checkpoint:${process.env.HOSTNAME ?? 'node'}:${randomUUID()}`;
     const claim = await this.claimCheckpoint({
@@ -223,10 +283,13 @@ export class OddsService {
       checkpointAt,
       ownerId,
       now,
-      expiresAt: toValidDate((fixture as any).retentionExpiresAt) ?? undefined,
+      expiresAt: toValidDate(fixture.retentionExpiresAt) ?? undefined,
     });
     if (claim.status === 'COMPLETE') return claim.selectionCount;
-    if (claim.status === 'BUSY') throw new Error(`Grivit T-80 checkpoint for ${id} is already being calculated by another worker.`);
+    if (claim.status === 'BUSY')
+      throw new Error(
+        `Grivit T-80 checkpoint for ${id} is already being calculated by another worker.`,
+      );
 
     try {
       const selectionCount = await this.calculateFixturePrices(
@@ -236,11 +299,19 @@ export class OddsService {
         expectedKickoffAt,
       );
       if (selectionCount <= 0) {
-        throw new Error(`Grivit T-80 checkpoint for ${id} produced no valid price selections.`);
+        throw new Error(
+          `Grivit T-80 checkpoint for ${id} produced no valid price selections.`,
+        );
       }
-      const firstRow = await this.oddsModel.findOne({ eventId: id, checkpointId })
-        .select({ fixtureSourceRevision: 1, sourceDataHash: 1, calculationVersion: 1 })
-        .lean().exec() as PlainRecord | null;
+      const firstRow = (await this.oddsModel
+        .findOne({ eventId: id, checkpointId })
+        .select({
+          fixtureSourceRevision: 1,
+          sourceDataHash: 1,
+          calculationVersion: 1,
+        })
+        .lean()
+        .exec()) as PlainRecord | null;
       const completed = await this.checkpointModel!.updateOne(
         { eventId: id, checkpointId, ownerId, status: 'PRICING' },
         {
@@ -252,11 +323,18 @@ export class OddsService {
             calculationVersion: ODDS_CONFIG.modelVersion,
             completedAt: new Date(),
           },
-          $unset: { ownerId: 1, leaseExpiresAt: 1, failureReason: 1, failedAt: 1 },
+          $unset: {
+            ownerId: 1,
+            leaseExpiresAt: 1,
+            failureReason: 1,
+            failedAt: 1,
+          },
         },
       ).exec();
       if (Number(completed.modifiedCount ?? 0) !== 1) {
-        throw new Error(`Grivit T-80 checkpoint ownership was lost before commit for ${id}.`);
+        throw new Error(
+          `Grivit T-80 checkpoint ownership was lost before commit for ${id}.`,
+        );
       }
       return selectionCount;
     } catch (error) {
@@ -264,7 +342,11 @@ export class OddsService {
       await this.checkpointModel!.updateOne(
         { eventId: id, checkpointId, ownerId, status: 'PRICING' },
         {
-          $set: { status: 'FAILED', failedAt: new Date(), failureReason: message.slice(0, 1000) },
+          $set: {
+            status: 'FAILED',
+            failedAt: new Date(),
+            failureReason: message.slice(0, 1000),
+          },
           $unset: { ownerId: 1, leaseExpiresAt: 1 },
         },
       ).exec();
@@ -280,7 +362,10 @@ export class OddsService {
     ownerId: string;
     now: Date;
     expiresAt?: Date;
-  }): Promise<{ status: 'CLAIMED' | 'COMPLETE' | 'BUSY'; selectionCount: number }> {
+  }): Promise<{
+    status: 'CLAIMED' | 'COMPLETE' | 'BUSY';
+    selectionCount: number;
+  }> {
     const expiresAt = input.expiresAt;
     try {
       await this.checkpointModel!.updateOne(
@@ -299,17 +384,42 @@ export class OddsService {
         { upsert: true, setDefaultsOnInsert: true },
       ).exec();
     } catch (error) {
-      if (!(error && typeof error === 'object' && 'code' in error && Number((error as any).code) === 11000)) throw error;
+      if (
+        !(
+          error &&
+          typeof error === 'object' &&
+          'code' in error &&
+          Number(error.code) === 11000
+        )
+      )
+        throw error;
     }
 
-    const existing = await this.checkpointModel!.findOne({ eventId: input.eventId }).lean().exec() as PlainRecord | null;
-    if (existing?.status === 'COMPLETE' && String(existing.checkpointId) === input.checkpointId) {
-      return { status: 'COMPLETE', selectionCount: Number(existing.selectionCount ?? 0) };
+    const existing = (await this.checkpointModel!.findOne({
+      eventId: input.eventId,
+    })
+      .lean()
+      .exec()) as PlainRecord | null;
+    if (
+      existing?.status === 'COMPLETE' &&
+      String(existing.checkpointId) === input.checkpointId
+    ) {
+      return {
+        status: 'COMPLETE',
+        selectionCount: Number(existing.selectionCount ?? 0),
+      };
     }
-    if (existing?.status === 'COMPLETE' && String(existing.checkpointId) !== input.checkpointId) {
+    if (
+      existing?.status === 'COMPLETE' &&
+      String(existing.checkpointId) !== input.checkpointId
+    ) {
       const previousCheckpointId = String(existing.checkpointId ?? '');
       const reset = await this.checkpointModel!.updateOne(
-        { eventId: input.eventId, status: 'COMPLETE', checkpointId: previousCheckpointId },
+        {
+          eventId: input.eventId,
+          status: 'COMPLETE',
+          checkpointId: previousCheckpointId,
+        },
         {
           $set: {
             checkpointId: input.checkpointId,
@@ -322,25 +432,51 @@ export class OddsService {
             attempts: 0,
             ...(expiresAt ? { expiresAt } : {}),
           },
-          $unset: { ownerId: 1, leaseExpiresAt: 1, failureReason: 1, failedAt: 1, completedAt: 1 },
+          $unset: {
+            ownerId: 1,
+            leaseExpiresAt: 1,
+            failureReason: 1,
+            failedAt: 1,
+            completedAt: 1,
+          },
         },
       ).exec();
       if (Number(reset.modifiedCount ?? reset.matchedCount ?? 0) !== 1) {
-        const latest = await this.checkpointModel!.findOne({ eventId: input.eventId }).lean().exec() as PlainRecord | null;
-        if (latest?.status === 'COMPLETE' && String(latest.checkpointId) === input.checkpointId) {
-          return { status: 'COMPLETE', selectionCount: Number(latest.selectionCount ?? 0) };
+        const latest = (await this.checkpointModel!.findOne({
+          eventId: input.eventId,
+        })
+          .lean()
+          .exec()) as PlainRecord | null;
+        if (
+          latest?.status === 'COMPLETE' &&
+          String(latest.checkpointId) === input.checkpointId
+        ) {
+          return {
+            status: 'COMPLETE',
+            selectionCount: Number(latest.selectionCount ?? 0),
+          };
         }
-        throw new Error(`Grivit checkpoint generation for ${input.eventId} changed concurrently.`);
+        throw new Error(
+          `Grivit checkpoint generation for ${input.eventId} changed concurrently.`,
+        );
       }
     }
-    if (existing?.status === 'PRICING' && (toValidDate(existing.leaseExpiresAt)?.getTime() ?? 0) > input.now.getTime()) {
+    if (
+      existing?.status === 'PRICING' &&
+      (toValidDate(existing.leaseExpiresAt)?.getTime() ?? 0) >
+        input.now.getTime()
+    ) {
       return { status: 'BUSY', selectionCount: 0 };
     }
 
     // A revised kickoff before completion changes the checkpoint identity. An
     // expired lease or failed attempt can be safely restarted against that time.
-    const canReset = !existing || ['PENDING', 'FAILED'].includes(String(existing.status))
-      || (existing.status === 'PRICING' && (toValidDate(existing.leaseExpiresAt)?.getTime() ?? 0) <= input.now.getTime());
+    const canReset =
+      !existing ||
+      ['PENDING', 'FAILED'].includes(String(existing.status)) ||
+      (existing.status === 'PRICING' &&
+        (toValidDate(existing.leaseExpiresAt)?.getTime() ?? 0) <=
+          input.now.getTime());
     if (canReset && existing?.checkpointId !== input.checkpointId) {
       await this.checkpointModel!.updateOne(
         { eventId: input.eventId, status: { $ne: 'COMPLETE' } },
@@ -352,7 +488,12 @@ export class OddsService {
             status: 'PENDING',
             ...(expiresAt ? { expiresAt } : {}),
           },
-          $unset: { ownerId: 1, leaseExpiresAt: 1, failureReason: 1, failedAt: 1 },
+          $unset: {
+            ownerId: 1,
+            leaseExpiresAt: 1,
+            failureReason: 1,
+            failedAt: 1,
+          },
         },
       ).exec();
     }
@@ -372,19 +513,30 @@ export class OddsService {
           status: 'PRICING',
           ownerId: input.ownerId,
           startedAt: input.now,
-          leaseExpiresAt: new Date(input.now.getTime() + ODDS_CONFIG.checkpointLeaseMs),
+          leaseExpiresAt: new Date(
+            input.now.getTime() + ODDS_CONFIG.checkpointLeaseMs,
+          ),
           expectedKickoffAt: input.expectedKickoffAt,
           checkpointAt: input.checkpointAt,
         },
         $inc: { attempts: 1 },
       },
       { returnDocument: 'after' },
-    ).lean().exec();
+    )
+      .lean()
+      .exec();
     if (claimed) return { status: 'CLAIMED', selectionCount: 0 };
 
-    const latest = await this.checkpointModel!.findOne({ eventId: input.eventId }).lean().exec() as PlainRecord | null;
+    const latest = (await this.checkpointModel!.findOne({
+      eventId: input.eventId,
+    })
+      .lean()
+      .exec()) as PlainRecord | null;
     return latest?.status === 'COMPLETE'
-      ? { status: 'COMPLETE', selectionCount: Number(latest.selectionCount ?? 0) }
+      ? {
+          status: 'COMPLETE',
+          selectionCount: Number(latest.selectionCount ?? 0),
+        }
       : { status: 'BUSY', selectionCount: 0 };
   }
 
@@ -400,7 +552,10 @@ export class OddsService {
     // Read the source revision before the fixture snapshot. A second check
     // before persistence prevents a calculation from being stamped with a
     // newer revision than the facts it actually consumed.
-    const fixtureSourceRevision = await this.sportsRevisions.getCurrentRevision('FIXTURE', id);
+    const fixtureSourceRevision = await this.sportsRevisions.getCurrentRevision(
+      'FIXTURE',
+      id,
+    );
     const match = await this.sportsRead.getMatch(id);
     if (!match) {
       await this.markFixturePricesStale(
@@ -412,20 +567,29 @@ export class OddsService {
     }
 
     const fixture = match.fixture;
-    const retentionExpiresAt = toValidDate((fixture as any).retentionExpiresAt);
+    const retentionExpiresAt = toValidDate(fixture.retentionExpiresAt);
     if (retentionExpiresAt && retentionExpiresAt.getTime() <= Date.now()) {
-      await this.assertFixtureSourceRevisionUnchanged(fixture.id, fixtureSourceRevision);
+      await this.assertFixtureSourceRevisionUnchanged(
+        fixture.id,
+        fixtureSourceRevision,
+      );
       await this.removeFixturePrices(fixture.id, fixtureSourceRevision);
       return 0;
     }
 
     // Upcoming, live and completed fixtures are all priced. Only fixtures
     // that cannot produce a valid sporting result remain unpriced.
-    const isUnavailable = ['POSTPONED', 'CANCELLED', 'CANCELED', 'ABANDONED'].includes(
-      String(fixture.status?.state ?? '').toUpperCase(),
-    );
+    const isUnavailable = [
+      'POSTPONED',
+      'CANCELLED',
+      'CANCELED',
+      'ABANDONED',
+    ].includes(String(fixture.status?.state ?? '').toUpperCase());
     if (isUnavailable) {
-      await this.assertFixtureSourceRevisionUnchanged(fixture.id, fixtureSourceRevision);
+      await this.assertFixtureSourceRevisionUnchanged(
+        fixture.id,
+        fixtureSourceRevision,
+      );
       await this.removeFixturePrices(fixture.id, fixtureSourceRevision);
       return 0;
     }
@@ -436,13 +600,18 @@ export class OddsService {
       // A temporarily incomplete fixture payload is not evidence that previous
       // prices should be destroyed. Retain them as explicitly stale so consumers
       // cannot mistake the previous quote generation for a current calculation.
-      await this.assertFixtureSourceRevisionUnchanged(fixture.id, fixtureSourceRevision);
+      await this.assertFixtureSourceRevisionUnchanged(
+        fixture.id,
+        fixtureSourceRevision,
+      );
       await this.markFixturePricesStale(
         fixture.id,
         fixtureSourceRevision,
         'FIXTURE_TEAMS_UNAVAILABLE',
       );
-      this.logger.warn(`Fixture ${fixture.id} is missing a home or away participant; previous Grivit prices were retained as stale for retry.`);
+      this.logger.warn(
+        `Fixture ${fixture.id} is missing a home or away participant; previous Grivit prices were retained as stale for retry.`,
+      );
       return 0;
     }
 
@@ -456,54 +625,99 @@ export class OddsService {
     // from being calculated using the remaining sources and configured priors.
     const [homeScoring, awayScoring] = hasSeason
       ? await Promise.all([
-          this.readOptional('home scoring', () => this.sportsRead.getTeamScoringRecord(
-            home.teamId, fixture.competitionId, seasonId!, 'HOME',
-          )),
-          this.readOptional('away scoring', () => this.sportsRead.getTeamScoringRecord(
-            away.teamId, fixture.competitionId, seasonId!, 'AWAY',
-          )),
+          this.readOptional('home scoring', () =>
+            this.sportsRead.getTeamScoringRecord(
+              home.teamId,
+              fixture.competitionId,
+              seasonId,
+              'HOME',
+            ),
+          ),
+          this.readOptional('away scoring', () =>
+            this.sportsRead.getTeamScoringRecord(
+              away.teamId,
+              fixture.competitionId,
+              seasonId,
+              'AWAY',
+            ),
+          ),
         ])
       : [null, null];
 
     const [homeAwayRecord, awayAwayRecord] = hasSeason
       ? await Promise.all([
-          this.readOptional('home/away record', () => this.sportsRead.getTeamHomeAwayRecord(
-            home.teamId, fixture.competitionId, seasonId!,
-          )),
-          this.readOptional('away/home record', () => this.sportsRead.getTeamHomeAwayRecord(
-            away.teamId, fixture.competitionId, seasonId!,
-          )),
+          this.readOptional('home/away record', () =>
+            this.sportsRead.getTeamHomeAwayRecord(
+              home.teamId,
+              fixture.competitionId,
+              seasonId,
+            ),
+          ),
+          this.readOptional('away/home record', () =>
+            this.sportsRead.getTeamHomeAwayRecord(
+              away.teamId,
+              fixture.competitionId,
+              seasonId,
+            ),
+          ),
         ])
       : [null, null];
 
     const competitionScoring = hasSeason
-      ? await this.readOptional('competition scoring', () => this.sportsRead.getCompetitionScoringTotals(
-          fixture.competitionId, seasonId!,
-        ))
+      ? await this.readOptional('competition scoring', () =>
+          this.sportsRead.getCompetitionScoringTotals(
+            fixture.competitionId,
+            seasonId,
+          ),
+        )
       : null;
 
     const [homeStatistics, awayStatistics] = hasSeason
       ? await Promise.all([
-          this.readOptional('home team statistics', () => this.sportsRead.getTeamStatisticsAggregate(
-            home.teamId, fixture.competitionId, seasonId!, 'HOME',
-          )),
-          this.readOptional('away team statistics', () => this.sportsRead.getTeamStatisticsAggregate(
-            away.teamId, fixture.competitionId, seasonId!, 'AWAY',
-          )),
+          this.readOptional('home team statistics', () =>
+            this.sportsRead.getTeamStatisticsAggregate(
+              home.teamId,
+              fixture.competitionId,
+              seasonId,
+              'HOME',
+            ),
+          ),
+          this.readOptional('away team statistics', () =>
+            this.sportsRead.getTeamStatisticsAggregate(
+              away.teamId,
+              fixture.competitionId,
+              seasonId,
+              'AWAY',
+            ),
+          ),
         ])
       : [null, null];
 
     const [homeTeamData, awayTeamData] = await Promise.all([
-      this.readOptional('home team form', () => this.sportsRead.getTeamData(
-        home.teamId, 40, fixture.competitionId, seasonId,
-      )),
-      this.readOptional('away team form', () => this.sportsRead.getTeamData(
-        away.teamId, 40, fixture.competitionId, seasonId,
-      )),
+      this.readOptional('home team form', () =>
+        this.sportsRead.getTeamData(
+          home.teamId,
+          40,
+          fixture.competitionId,
+          seasonId,
+        ),
+      ),
+      this.readOptional('away team form', () =>
+        this.sportsRead.getTeamData(
+          away.teamId,
+          40,
+          fixture.competitionId,
+          seasonId,
+        ),
+      ),
     ]);
-    const headToHead = await this.readOptional('head-to-head history', () => this.sportsRead.getHeadToHead(
-      home.teamId, away.teamId, fixture.competitionId,
-    ));
+    const headToHead = await this.readOptional('head-to-head history', () =>
+      this.sportsRead.getHeadToHead(
+        home.teamId,
+        away.teamId,
+        fixture.competitionId,
+      ),
+    );
 
     // Evaluate coverage using the exact Sports records already loaded for this
     // pricing pass. This avoids a second set of reads and keeps readiness and
@@ -570,13 +784,18 @@ export class OddsService {
       // A temporarily incomplete recalculation is not permission to erase the
       // last valid prices. Keep the prior rows, but mark them stale until a
       // complete replacement is successfully persisted.
-      await this.assertFixtureSourceRevisionUnchanged(fixture.id, fixtureSourceRevision);
+      await this.assertFixtureSourceRevisionUnchanged(
+        fixture.id,
+        fixtureSourceRevision,
+      );
       await this.markFixturePricesStale(
         fixture.id,
         fixtureSourceRevision,
         'NO_MODELS_PRODUCED',
       );
-      this.logger.warn(`No Grivit models were produced for eligible fixture ${fixture.id}; previous prices were retained as stale for retry.`);
+      this.logger.warn(
+        `No Grivit models were produced for eligible fixture ${fixture.id}; previous prices were retained as stale for retry.`,
+      );
       return 0;
     }
 
@@ -585,11 +804,16 @@ export class OddsService {
     // failed; equal existing/current counts alone would incorrectly treat that
     // partial snapshot as complete on retry.
     const expectedDocumentCount = models.filter((model) => {
-      const decimalOdds = Math.max(1.01, model.fairOdds / (1 + ODDS_CONFIG.grivitOverroundPercent / 100));
-      return Number.isFinite(decimalOdds)
-        && decimalOdds >= 1.01
-        && decimalOdds <= ODDS_CONFIG.maximumDecimalOdds
-        && model.predictionReady;
+      const decimalOdds = Math.max(
+        1.01,
+        model.fairOdds / (1 + ODDS_CONFIG.grivitOverroundPercent / 100),
+      );
+      return (
+        Number.isFinite(decimalOdds) &&
+        decimalOdds >= 1.01 &&
+        decimalOdds <= ODDS_CONFIG.maximumDecimalOdds &&
+        model.predictionReady
+      );
     }).length;
 
     if (expectedDocumentCount > 0) {
@@ -606,10 +830,13 @@ export class OddsService {
         })
         .exec();
       if (
-        existingCount === expectedDocumentCount
-        && currentCount === expectedDocumentCount
+        existingCount === expectedDocumentCount &&
+        currentCount === expectedDocumentCount
       ) {
-        await this.assertFixtureSourceRevisionUnchanged(fixture.id, fixtureSourceRevision);
+        await this.assertFixtureSourceRevisionUnchanged(
+          fixture.id,
+          fixtureSourceRevision,
+        );
         return existingCount;
       }
     }
@@ -626,7 +853,9 @@ export class OddsService {
       ]),
     );
     const referenceKeys = new Set(
-      providerQuotes.map((quote) => this.priceKey(quote.marketId, quote.selectionKey, quote.line)),
+      providerQuotes.map((quote) =>
+        this.priceKey(quote.marketId, quote.selectionKey, quote.line),
+      ),
     );
 
     const now = new Date();
@@ -647,105 +876,129 @@ export class OddsService {
       const modelFairOdds = Number(model.fairOdds);
       const fairProbability = alignment.fairProbability;
       const fairOdds = 1 / fairProbability;
-      const decimalOdds = Math.max(1.01, fairOdds / (1 + ODDS_CONFIG.grivitOverroundPercent / 100));
+      const decimalOdds = Math.max(
+        1.01,
+        fairOdds / (1 + ODDS_CONFIG.grivitOverroundPercent / 100),
+      );
       if (
         !Number.isFinite(decimalOdds) ||
         decimalOdds < 1.01 ||
         decimalOdds > ODDS_CONFIG.maximumDecimalOdds ||
         !model.predictionReady
-      ) return [];
+      )
+        return [];
 
       const externalBookmakerCount = validation?.bookmakerCount ?? 0;
       const externalConsensusFairOdds = validation?.marketFairOdds ?? null;
       const externalConsensusProbability = validation?.fairProbability ?? null;
-      const externalDeviationPercent = externalConsensusFairOdds && externalConsensusFairOdds > 0
-        ? round((decimalOdds / externalConsensusFairOdds - 1) * 100, 2)
-        : null;
+      const externalDeviationPercent =
+        externalConsensusFairOdds && externalConsensusFairOdds > 0
+          ? round((decimalOdds / externalConsensusFairOdds - 1) * 100, 2)
+          : null;
       const externalValidationStatus = validation
-        ? 'VALIDATED' as const
+        ? ('VALIDATED' as const)
         : referenceKeys.has(key)
-          ? 'REFERENCE_AVAILABLE_NO_CONSENSUS' as const
-          : 'NO_EXTERNAL_REFERENCE' as const;
+          ? ('REFERENCE_AVAILABLE_NO_CONSENSUS' as const)
+          : ('NO_EXTERNAL_REFERENCE' as const);
 
-      return [{
-        eventId: fixture.id,
-        marketId: model.marketId,
-        selectionKey: model.selectionKey,
-        ...(model.line !== undefined ? { line: model.line } : {}),
-        decimalOdds: round(decimalOdds, 4),
-        // ESTIMATED is kept for compatibility with existing Prediction and
-        // Bet Lab contracts. bookmaker/pricingSource identify Grivit as the
-        // bookmaker of record, not an external quote.
-        priceType: 'ESTIMATED' as const,
-        predictionReady: true,
-        bookmaker: 'Grivit',
-        pricingSource: 'GRIVIT_MODEL' as const,
-        fairOdds,
-        modelFairOdds,
-        modelFairProbability,
-        providerAlignmentWeight: alignment.weight,
-        fairOddsBasis: model.oddsBasis === 'PRIOR_ONLY' ? 'PRIOR' as const : 'MODEL' as const,
-        oddsBasis: model.oddsBasis,
-        oddsCalculationMethod: alignment.aligned
-          ? `${model.calculationMethod}+PROVIDER_CONSENSUS`
-          : model.calculationMethod,
-        marketFairOdds: externalConsensusFairOdds,
-        externalBookmakerCount,
-        externalConsensusFairOdds,
-        externalConsensusProbability,
-        externalDeviationPercent,
-        externalValidatedAt: validation?.validatedAt ?? null,
-        externalValidationStatus,
-        impliedProbability: round(1 / decimalOdds, 6),
-        fairProbability,
-        dataQuality: model.dataQuality,
-        sampleSize: model.sampleSize,
-        sourceRevision,
-        fixtureSourceRevision,
-        sourceDataHash,
-        sourceDataUpdatedAt,
-        calculationVersion: ODDS_CONFIG.modelVersion,
-        checkpointId,
-        checkpointAt,
-        expectedKickoffAt,
-        ...(retentionExpiresAt ? { expiresAt: retentionExpiresAt } : {}),
-        updatedAt: now,
-        $unset: {
-          ...(retentionExpiresAt ? {} : { expiresAt: true as const }),
-          provider: true as const,
-          providerUpdatedAt: true as const,
-          valuePercent: true as const,
+      return [
+        {
+          eventId: fixture.id,
+          marketId: model.marketId,
+          selectionKey: model.selectionKey,
+          ...(model.line !== undefined ? { line: model.line } : {}),
+          decimalOdds: round(decimalOdds, 4),
+          // ESTIMATED is kept for compatibility with existing Prediction and
+          // Bet Lab contracts. bookmaker/pricingSource identify Grivit as the
+          // bookmaker of record, not an external quote.
+          priceType: 'ESTIMATED' as const,
+          predictionReady: true,
+          bookmaker: 'Grivit',
+          pricingSource: 'GRIVIT_MODEL' as const,
+          fairOdds,
+          modelFairOdds,
+          modelFairProbability,
+          providerAlignmentWeight: alignment.weight,
+          fairOddsBasis:
+            model.oddsBasis === 'PRIOR_ONLY'
+              ? ('PRIOR' as const)
+              : ('MODEL' as const),
+          oddsBasis: model.oddsBasis,
+          oddsCalculationMethod: alignment.aligned
+            ? `${model.calculationMethod}+PROVIDER_CONSENSUS`
+            : model.calculationMethod,
+          marketFairOdds: externalConsensusFairOdds,
+          externalBookmakerCount,
+          externalConsensusFairOdds,
+          externalConsensusProbability,
+          externalDeviationPercent,
+          externalValidatedAt: validation?.validatedAt ?? null,
+          externalValidationStatus,
+          impliedProbability: round(1 / decimalOdds, 6),
+          fairProbability,
+          dataQuality: model.dataQuality,
+          sampleSize: model.sampleSize,
+          sourceRevision,
+          fixtureSourceRevision,
+          sourceDataHash,
+          sourceDataUpdatedAt,
+          calculationVersion: ODDS_CONFIG.modelVersion,
+          checkpointId,
+          checkpointAt,
+          expectedKickoffAt,
+          ...(retentionExpiresAt ? { expiresAt: retentionExpiresAt } : {}),
+          updatedAt: now,
+          $unset: {
+            ...(retentionExpiresAt ? {} : { expiresAt: true as const }),
+            provider: true as const,
+            providerUpdatedAt: true as const,
+            valuePercent: true as const,
+          },
         },
-      }];
+      ];
     });
 
     if (!documents.length) {
       // Do not clear the previous valid price set when this pass cannot produce
       // a complete replacement. Mark it stale and let the durable Odds job retry.
-      await this.assertFixtureSourceRevisionUnchanged(fixture.id, fixtureSourceRevision);
+      await this.assertFixtureSourceRevisionUnchanged(
+        fixture.id,
+        fixtureSourceRevision,
+      );
       await this.markFixturePricesStale(
         fixture.id,
         fixtureSourceRevision,
         'NO_VALID_PRICES_PRODUCED',
       );
-      this.logger.warn(`No valid Grivit price documents were produced for eligible fixture ${fixture.id}; previous prices were retained as stale for retry.`);
+      this.logger.warn(
+        `No valid Grivit price documents were produced for eligible fixture ${fixture.id}; previous prices were retained as stale for retry.`,
+      );
       return 0;
     }
 
     // If Sports changed while this price set was being calculated, leave the
     // prior rows untouched and retry against the new source snapshot.
-    await this.assertFixtureSourceRevisionUnchanged(fixture.id, fixtureSourceRevision);
+    await this.assertFixtureSourceRevisionUnchanged(
+      fixture.id,
+      fixtureSourceRevision,
+    );
 
     // Capture only quote versions that this valid output is about to replace.
     // The history write is idempotent and happens before the current-row upsert,
     // so a failed later batch cannot destroy the last good calculation.
     await this.archiveSupersededPriceRows(fixture.id, documents);
-    await this.assertFixtureSourceRevisionUnchanged(fixture.id, fixtureSourceRevision);
+    await this.assertFixtureSourceRevisionUnchanged(
+      fixture.id,
+      fixtureSourceRevision,
+    );
     await this.writePriceDocuments(documents);
     // Detect a Sports update that committed while the batched write was running.
     // The stored revision makes those rows visibly stale and the durable queue
     // retries against the newer source generation.
-    await this.assertFixtureSourceRevisionUnchanged(fixture.id, fixtureSourceRevision);
+    await this.assertFixtureSourceRevisionUnchanged(
+      fixture.id,
+      fixtureSourceRevision,
+    );
 
     // Intentionally retain old selections that this pass could not price. They
     // remain tagged with their old source revision, so freshness checks will not
@@ -773,7 +1026,9 @@ export class OddsService {
             update: {
               $set: {
                 ...Object.fromEntries(
-                  Object.entries(document).filter(([field]) => field !== '$unset'),
+                  Object.entries(document).filter(
+                    ([field]) => field !== '$unset',
+                  ),
                 ),
                 pricingStatus: 'CURRENT',
               },
@@ -798,7 +1053,7 @@ export class OddsService {
       .sort({ marketId: 1, line: 1, selectionKey: 1 })
       .lean()
       .exec();
-    return this.attachCurrentFreshness(rows as PlainRecord[]);
+    return this.attachCurrentFreshness(rows);
   }
 
   async getPricesForFixtures(eventIds: string[]): Promise<OddsQuoteSnapshot[]> {
@@ -810,7 +1065,7 @@ export class OddsService {
       .sort({ eventId: 1, marketId: 1, line: 1, selectionKey: 1 })
       .lean()
       .exec();
-    return this.attachCurrentFreshness(rows as PlainRecord[]);
+    return this.attachCurrentFreshness(rows);
   }
 
   async getPricesForSelections(
@@ -850,7 +1105,7 @@ export class OddsService {
       .select({ _id: 0, __v: 0 })
       .lean()
       .exec();
-    return this.attachCurrentFreshness(rows as PlainRecord[]);
+    return this.attachCurrentFreshness(rows);
   }
 
   async getPredictionReadinessForEvents(
@@ -877,7 +1132,7 @@ export class OddsService {
       // One superset projection replaces the old candidateRows + allRows
       // queries. Candidate readiness is derived from these same rows below,
       // avoiding duplicate documents and a second simultaneous result array.
-      const allRows = await this.oddsModel
+      const allRows = (await this.oddsModel
         .find({
           ...this.activeModelFilter(),
           eventId: { $in: batchIds },
@@ -913,20 +1168,26 @@ export class OddsService {
           updatedAt: 1,
         })
         .lean()
-        .exec() as PlainRecord[];
+        .exec()) as PlainRecord[];
 
       const checkpointByEvent = this.checkpointModel
-        ? new Map((await this.checkpointModel!.find({
-            eventId: { $in: batchIds },
-          }).select({
-            eventId: 1,
-            checkpointId: 1,
-            status: 1,
-            checkpointAt: 1,
-            expectedKickoffAt: 1,
-          }).lean().exec() as PlainRecord[]).map((item) => [
-            String(item.eventId), item,
-          ]))
+        ? new Map(
+            (
+              (await this.checkpointModel
+                .find({
+                  eventId: { $in: batchIds },
+                })
+                .select({
+                  eventId: 1,
+                  checkpointId: 1,
+                  status: 1,
+                  checkpointAt: 1,
+                  expectedKickoffAt: 1,
+                })
+                .lean()
+                .exec()) as PlainRecord[]
+            ).map((item) => [String(item.eventId), item]),
+          )
         : new Map<string, PlainRecord>();
       const canonicalRevisions = this.checkpointModel
         ? new Map<string, number>()
@@ -939,16 +1200,19 @@ export class OddsService {
         if (this.checkpointModel) {
           const checkpoint = checkpointByEvent.get(String(row.eventId));
           return Boolean(
-            row.checkpointId
-            && checkpoint
-            && String(checkpoint.status).toUpperCase() === 'COMPLETE'
-            && String(checkpoint.checkpointId) === String(row.checkpointId),
+            row.checkpointId &&
+            checkpoint &&
+            String(checkpoint.status).toUpperCase() === 'COMPLETE' &&
+            String(checkpoint.checkpointId) === String(row.checkpointId),
           );
         }
         const storedRevision = row.fixtureSourceRevision;
-        return storedRevision !== undefined && storedRevision !== null
-          && canonicalRevisions.get(String(row.eventId)) !== undefined
-          && Number(storedRevision) === canonicalRevisions.get(String(row.eventId));
+        return (
+          storedRevision !== undefined &&
+          storedRevision !== null &&
+          canonicalRevisions.get(String(row.eventId)) !== undefined &&
+          Number(storedRevision) === canonicalRevisions.get(String(row.eventId))
+        );
       };
 
       const byEvent = new Map<string, PlainRecord[]>();
@@ -959,7 +1223,10 @@ export class OddsService {
       // bounded result set. This retains the existing market-specific rules.
       for (const row of allRows) {
         if (!hasCurrentFixtureRevision(row)) continue;
-        if (row.bookmaker !== 'Grivit' || row.pricingSource !== 'GRIVIT_MODEL') {
+        if (
+          row.bookmaker !== 'Grivit' ||
+          row.pricingSource !== 'GRIVIT_MODEL'
+        ) {
           continue;
         }
 
@@ -969,7 +1236,8 @@ export class OddsService {
         byEvent.set(key, pricedRows);
 
         const currentFixtureRevision = hasCurrentFixtureRevision(row);
-        const explicitlyStale = String(row.pricingStatus ?? 'CURRENT').toUpperCase() === 'STALE';
+        const explicitlyStale =
+          String(row.pricingStatus ?? 'CURRENT').toUpperCase() === 'STALE';
         if (!currentFixtureRevision || explicitlyStale) {
           staleByEvent.set(key, (staleByEvent.get(key) ?? 0) + 1);
         }
@@ -981,18 +1249,18 @@ export class OddsService {
         // Every supported Grivit market may be generated from sparse samples or
         // configured priors. Sample size and data quality remain descriptive.
         if (
-          row.predictionReady !== true
-          || row.calculationVersion !== ODDS_CONFIG.modelVersion
-          || !currentFixtureRevision
+          row.predictionReady !== true ||
+          row.calculationVersion !== ODDS_CONFIG.modelVersion ||
+          !currentFixtureRevision
         ) {
           continue;
         }
 
         const decimalOdds = Number(row.decimalOdds);
         if (
-          !Number.isFinite(decimalOdds)
-          || decimalOdds < 1.01
-          || decimalOdds > ODDS_CONFIG.maximumDecimalOdds
+          !Number.isFinite(decimalOdds) ||
+          decimalOdds < 1.01 ||
+          decimalOdds > ODDS_CONFIG.maximumDecimalOdds
         ) {
           continue;
         }
@@ -1001,19 +1269,20 @@ export class OddsService {
         // fixture prediction-ready.
         if (row.priceType === 'PROVIDER') continue;
 
-        const hasValidProvenance = row.oddsBasis === 'PRIOR_ONLY' || row.oddsBasis === 'HISTORICAL_ONLY';
+        const hasValidProvenance =
+          row.oddsBasis === 'PRIOR_ONLY' || row.oddsBasis === 'HISTORICAL_ONLY';
         if (
-          row.priceType !== 'ESTIMATED'
-          || row.bookmaker !== 'Grivit'
-          || row.pricingSource !== 'GRIVIT_MODEL'
-          || typeof row.sourceDataHash !== 'string'
-          || row.sourceDataHash.length === 0
-          || !Number.isFinite(Number(row.fairOdds))
-          || Number(row.fairOdds) <= 1
-          || !Number.isFinite(Number(row.fairProbability))
-          || Number(row.fairProbability) <= 0
-          || Number(row.fairProbability) >= 1
-          || !hasValidProvenance
+          row.priceType !== 'ESTIMATED' ||
+          row.bookmaker !== 'Grivit' ||
+          row.pricingSource !== 'GRIVIT_MODEL' ||
+          typeof row.sourceDataHash !== 'string' ||
+          row.sourceDataHash.length === 0 ||
+          !Number.isFinite(Number(row.fairOdds)) ||
+          Number(row.fairOdds) <= 1 ||
+          !Number.isFinite(Number(row.fairProbability)) ||
+          Number(row.fairProbability) <= 0 ||
+          Number(row.fairProbability) >= 1 ||
+          !hasValidProvenance
         ) {
           continue;
         }
@@ -1032,10 +1301,12 @@ export class OddsService {
             .filter((row) => row.marketId === 'MATCH_RESULT')
             .map((row) => String(row.selectionKey)),
         );
-        const baselineComplete = ['HOME_WIN', 'DRAW', 'AWAY_WIN']
-          .every((selectionKey) => baselineSelections.has(selectionKey));
+        const baselineComplete = ['HOME_WIN', 'DRAW', 'AWAY_WIN'].every(
+          (selectionKey) => baselineSelections.has(selectionKey),
+        );
         const providerCount = ready.filter(
-          (row) => row.bookmaker === 'Grivit' && row.pricingSource === 'GRIVIT_MODEL',
+          (row) =>
+            row.bookmaker === 'Grivit' && row.pricingSource === 'GRIVIT_MODEL',
         ).length;
         const estimates = ready.filter(
           (row) => row.priceType === 'ESTIMATED',
@@ -1062,8 +1333,12 @@ export class OddsService {
         const checkpoint = checkpointByEvent.get(id);
         result.set(id, {
           eventId: id,
-          checkpointStatus: checkpoint?.status ? String(checkpoint.status).toUpperCase() : 'MISSING',
-          checkpointId: checkpoint?.checkpointId ? String(checkpoint.checkpointId) : null,
+          checkpointStatus: checkpoint?.status
+            ? String(checkpoint.status).toUpperCase()
+            : 'MISSING',
+          checkpointId: checkpoint?.checkpointId
+            ? String(checkpoint.checkpointId)
+            : null,
           checkpointAt: checkpoint?.checkpointAt ?? null,
           expectedKickoffAt: checkpoint?.expectedKickoffAt ?? null,
           ready: baselineComplete,
@@ -1078,8 +1353,12 @@ export class OddsService {
           grivitSelections: providerCount,
           bookmakerInformedEstimates: 0,
           historicalEstimates: estimates,
-          externalValidatedSelections: ready.filter((row) => Number(row.externalBookmakerCount ?? 0) > 0).length,
-          priorOnlySelections: priced.filter((row) => row.oddsBasis === 'PRIOR_ONLY').length,
+          externalValidatedSelections: ready.filter(
+            (row) => Number(row.externalBookmakerCount ?? 0) > 0,
+          ).length,
+          priorOnlySelections: priced.filter(
+            (row) => row.oddsBasis === 'PRIOR_ONLY',
+          ).length,
           marketCount: grouped.size,
           marketReadiness: [...grouped.entries()].map(
             ([marketId, selections]) => ({
@@ -1106,13 +1385,20 @@ export class OddsService {
     maximumFixtureSourceRevision?: number,
   ): Promise<number> {
     const filter: PlainRecord = { eventId: clean(fixtureId) };
-    if (Number.isSafeInteger(maximumFixtureSourceRevision)
-      && Number(maximumFixtureSourceRevision) >= 0) {
+    if (
+      Number.isSafeInteger(maximumFixtureSourceRevision) &&
+      Number(maximumFixtureSourceRevision) >= 0
+    ) {
       filter.$and = [
-        this.fixtureSourceRevisionAtMostFilter(Number(maximumFixtureSourceRevision)),
+        this.fixtureSourceRevisionAtMostFilter(
+          Number(maximumFixtureSourceRevision),
+        ),
       ];
     }
-    const rows = await this.oddsModel.find(filter).lean().exec() as PlainRecord[];
+    const rows = (await this.oddsModel
+      .find(filter)
+      .lean()
+      .exec()) as PlainRecord[];
     if (rows.length) await this.archivePriceRows(rows);
     const result = await this.oddsModel.deleteMany(filter).exec();
     return result.deletedCount ?? 0;
@@ -1124,72 +1410,93 @@ export class OddsService {
     incomingDocuments: PlainRecord[],
   ): Promise<void> {
     if (!incomingDocuments.length) return;
-    const existingRows = await this.oddsModel
+    const existingRows = (await this.oddsModel
       .find({ eventId })
       .lean()
-      .exec() as PlainRecord[];
+      .exec()) as PlainRecord[];
     if (!existingRows.length) return;
 
     const incomingByKey = new Map(
       incomingDocuments.map((row) => [
-        this.priceKey(row.marketId, row.selectionKey, typeof row.line === 'number' ? row.line : undefined),
+        this.priceKey(
+          row.marketId,
+          row.selectionKey,
+          typeof row.line === 'number' ? row.line : undefined,
+        ),
         row,
       ]),
     );
     const superseded = existingRows.filter((existing) => {
-      if (existing.priceType !== 'ESTIMATED' || existing.pricingSource !== 'GRIVIT_MODEL') {
+      if (
+        existing.priceType !== 'ESTIMATED' ||
+        existing.pricingSource !== 'GRIVIT_MODEL'
+      ) {
         return false;
       }
-      const incoming = incomingByKey.get(this.priceKey(
-        clean(existing.marketId),
-        clean(existing.selectionKey),
-        typeof existing.line === 'number' ? existing.line : undefined,
-      ));
+      const incoming = incomingByKey.get(
+        this.priceKey(
+          clean(existing.marketId),
+          clean(existing.selectionKey),
+          typeof existing.line === 'number' ? existing.line : undefined,
+        ),
+      );
       const generationChanged =
-        clean(existing.sourceDataHash) !== clean(incomingDocuments[0].sourceDataHash)
-        || clean(existing.calculationVersion) !== clean(incomingDocuments[0].calculationVersion)
-        || Number(existing.fixtureSourceRevision ?? 0) !== Number(incomingDocuments[0].fixtureSourceRevision ?? 0)
-        || Number(existing.sourceRevision ?? 0) !== Number(incomingDocuments[0].sourceRevision ?? 0);
+        clean(existing.sourceDataHash) !==
+          clean(incomingDocuments[0].sourceDataHash) ||
+        clean(existing.calculationVersion) !==
+          clean(incomingDocuments[0].calculationVersion) ||
+        Number(existing.fixtureSourceRevision ?? 0) !==
+          Number(incomingDocuments[0].fixtureSourceRevision ?? 0) ||
+        Number(existing.sourceRevision ?? 0) !==
+          Number(incomingDocuments[0].sourceRevision ?? 0);
       if (generationChanged) return true;
       if (!incoming) return true;
       const sameOptionalNumber = (left: unknown, right: unknown): boolean =>
-        (left === null || left === undefined) && (right === null || right === undefined)
+        (left === null || left === undefined) &&
+        (right === null || right === undefined)
           ? true
-          : left !== null && left !== undefined
-            && right !== null && right !== undefined
-            && Number(left) === Number(right);
+          : left !== null &&
+            left !== undefined &&
+            right !== null &&
+            right !== undefined &&
+            Number(left) === Number(right);
       return !(
-        sameOptionalNumber(existing.decimalOdds, incoming.decimalOdds)
-        && sameOptionalNumber(existing.fairOdds, incoming.fairOdds)
-        && sameOptionalNumber(existing.fairProbability, incoming.fairProbability)
+        sameOptionalNumber(existing.decimalOdds, incoming.decimalOdds) &&
+        sameOptionalNumber(existing.fairOdds, incoming.fairOdds) &&
+        sameOptionalNumber(existing.fairProbability, incoming.fairProbability)
       );
     });
     if (superseded.length) await this.archivePriceRows(superseded);
 
-    const missingMarkets = existingRows.filter((existing) =>
-      existing.priceType === 'ESTIMATED'
-      && existing.pricingSource === 'GRIVIT_MODEL'
-      && !incomingByKey.has(this.priceKey(
-        clean(existing.marketId),
-        clean(existing.selectionKey),
-        typeof existing.line === 'number' ? existing.line : undefined,
-      )),
+    const missingMarkets = existingRows.filter(
+      (existing) =>
+        existing.priceType === 'ESTIMATED' &&
+        existing.pricingSource === 'GRIVIT_MODEL' &&
+        !incomingByKey.has(
+          this.priceKey(
+            clean(existing.marketId),
+            clean(existing.selectionKey),
+            typeof existing.line === 'number' ? existing.line : undefined,
+          ),
+        ),
     );
     const missingIds = missingMarkets
       .map((row) => row._id)
       .filter((value) => value !== undefined && value !== null);
     if (missingIds.length) {
-      await this.oddsModel.updateMany(
-        { _id: { $in: missingIds }, pricingSource: 'GRIVIT_MODEL' },
-        {
-          $set: {
-            pricingStatus: 'STALE',
-            predictionReady: false,
-            staleReason: 'MARKET_NOT_REPRODUCED',
-            staleAt: new Date(),
+      await this.oddsModel
+        .updateMany(
+          { _id: { $in: missingIds }, pricingSource: 'GRIVIT_MODEL' },
+          {
+            $set: {
+              pricingStatus: 'STALE',
+              predictionReady: false,
+              staleReason: 'MARKET_NOT_REPRODUCED',
+              staleAt: new Date(),
+            },
           },
-        },
-      ).exec();
+        )
+        .exec();
     }
   }
 
@@ -1197,7 +1504,8 @@ export class OddsService {
   private async markFixturePricesStale(
     fixtureId: string,
     maximumFixtureSourceRevision: number,
-    reason: 'FIXTURE_SNAPSHOT_UNAVAILABLE'
+    reason:
+      | 'FIXTURE_SNAPSHOT_UNAVAILABLE'
       | 'FIXTURE_TEAMS_UNAVAILABLE'
       | 'NO_MODELS_PRODUCED'
       | 'NO_VALID_PRICES_PRODUCED'
@@ -1215,24 +1523,23 @@ export class OddsService {
       ],
     };
     if (
-      Number.isSafeInteger(maximumFixtureSourceRevision)
-      && maximumFixtureSourceRevision >= 0
+      Number.isSafeInteger(maximumFixtureSourceRevision) &&
+      maximumFixtureSourceRevision >= 0
     ) {
       filter.$and = [
         this.fixtureSourceRevisionAtMostFilter(maximumFixtureSourceRevision),
       ];
     }
-    const result = await this.oddsModel.updateMany(
-      filter,
-      {
+    const result = (await this.oddsModel
+      .updateMany(filter, {
         $set: {
           pricingStatus: 'STALE',
           predictionReady: false,
           staleReason: reason,
           staleAt: new Date(),
         },
-      },
-    ).exec() as PlainRecord;
+      })
+      .exec()) as PlainRecord;
     return Number(result.modifiedCount ?? 0);
   }
 
@@ -1243,7 +1550,11 @@ export class OddsService {
     const operations = rows.map((row) => {
       const updatedAt = toValidDate(row.updatedAt);
       const sourceUpdatedAt = toValidDate(row.sourceDataUpdatedAt);
-      const calculatedAt = updatedAt ?? sourceUpdatedAt ?? toValidDate(row.createdAt) ?? archivedAt;
+      const calculatedAt =
+        updatedAt ??
+        sourceUpdatedAt ??
+        toValidDate(row.createdAt) ??
+        archivedAt;
       const snapshotIdentity = [
         String(row._id ?? ''),
         clean(row.eventId),
@@ -1256,7 +1567,9 @@ export class OddsService {
         String(row.fixtureSourceRevision ?? 0),
         JSON.stringify(row),
       ].join('\n');
-      const snapshotId = createHash('sha256').update(snapshotIdentity).digest('hex');
+      const snapshotId = createHash('sha256')
+        .update(snapshotIdentity)
+        .digest('hex');
       const expiresAt = toValidDate(row.expiresAt);
       return {
         updateOne: {
@@ -1278,7 +1591,9 @@ export class OddsService {
         },
       };
     });
-    await this.oddsHistoryModel.bulkWrite(operations as any, { ordered: false });
+    await this.oddsHistoryModel.bulkWrite(operations, {
+      ordered: false,
+    });
   }
 
   /** Match rows at or behind a source revision, including legacy unversioned quotes. */
@@ -1293,85 +1608,119 @@ export class OddsService {
   }
 
   /** Delete a bounded batch of prices whose Sports fixture retention deadline passed. */
-  async pruneExpiredPrices(batchSize = ODDS_CONFIG.expiredPriceCleanupBatchSize): Promise<number> {
+  async pruneExpiredPrices(
+    batchSize = ODDS_CONFIG.expiredPriceCleanupBatchSize,
+  ): Promise<number> {
     const safeBatchSize = Math.max(1, Math.min(5_000, Math.floor(batchSize)));
     const now = new Date();
-    const expired = await this.oddsModel.find({ expiresAt: { $lte: now } })
-      .select({ _id: 1 }).sort({ expiresAt: 1 }).limit(safeBatchSize).lean().exec() as Array<{ _id: unknown }>;
+    const expired = (await this.oddsModel
+      .find({ expiresAt: { $lte: now } })
+      .select({ _id: 1 })
+      .sort({ expiresAt: 1 })
+      .limit(safeBatchSize)
+      .lean()
+      .exec()) as Array<{ _id: unknown }>;
     if (!expired.length) return 0;
-    const result = await this.oddsModel.deleteMany({
-      _id: { $in: expired.map((item) => item._id) },
-      expiresAt: { $lte: now },
-    }).exec();
+    const result = await this.oddsModel
+      .deleteMany({
+        _id: { $in: expired.map((item) => item._id) },
+        expiresAt: { $lte: now },
+      })
+      .exec();
     return result.deletedCount ?? 0;
   }
 
   async getInventorySummary(): Promise<Record<string, unknown>> {
     const now = new Date();
-    const [result] = await this.oddsModel.aggregate([
-      { $match: this.activeModelFilter() },
-      {
-        $lookup: {
-          from: 'sports_fixture_odds_checkpoints',
-          localField: 'eventId',
-          foreignField: 'eventId',
-          as: 'checkpoint',
+    const [result] = (await this.oddsModel
+      .aggregate([
+        { $match: this.activeModelFilter() },
+        {
+          $lookup: {
+            from: 'sports_fixture_odds_checkpoints',
+            localField: 'eventId',
+            foreignField: 'eventId',
+            as: 'checkpoint',
+          },
         },
-      },
-      { $unwind: '$checkpoint' },
-      {
-        $match: {
-          $expr: {
-            $and: [
-              { $eq: ['$checkpoint.status', 'COMPLETE'] },
-              { $eq: ['$checkpoint.checkpointId', '$checkpointId'] },
+        { $unwind: '$checkpoint' },
+        {
+          $match: {
+            $expr: {
+              $and: [
+                { $eq: ['$checkpoint.status', 'COMPLETE'] },
+                { $eq: ['$checkpoint.checkpointId', '$checkpointId'] },
+              ],
+            },
+          },
+        },
+        {
+          $facet: {
+            totals: [
+              {
+                $group: {
+                  _id: null,
+                  totalSelections: { $sum: 1 },
+                  predictionReadySelections: {
+                    $sum: { $cond: ['$predictionReady', 1, 0] },
+                  },
+                  providerSelections: {
+                    $sum: {
+                      $cond: [{ $eq: ['$priceType', 'PROVIDER'] }, 1, 0],
+                    },
+                  },
+                  estimatedSelections: {
+                    $sum: {
+                      $cond: [{ $eq: ['$priceType', 'ESTIMATED'] }, 1, 0],
+                    },
+                  },
+                  grivitSelections: {
+                    $sum: {
+                      $cond: [
+                        {
+                          $and: [
+                            { $eq: ['$bookmaker', 'Grivit'] },
+                            { $eq: ['$pricingSource', 'GRIVIT_MODEL'] },
+                          ],
+                        },
+                        1,
+                        0,
+                      ],
+                    },
+                  },
+                  externallyValidatedSelections: {
+                    $sum: {
+                      $cond: [
+                        { $eq: ['$externalValidationStatus', 'VALIDATED'] },
+                        1,
+                        0,
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+            marketInventory: [
+              {
+                $group: {
+                  _id: '$marketId',
+                  selections: { $sum: 1 },
+                  predictionReady: {
+                    $sum: { $cond: ['$predictionReady', 1, 0] },
+                  },
+                },
+              },
+              { $sort: { selections: -1 } },
+            ],
+            latest: [
+              { $sort: { updatedAt: -1 } },
+              { $limit: 1 },
+              { $project: { _id: 0, updatedAt: 1 } },
             ],
           },
         },
-      },
-      {
-        $facet: {
-          totals: [
-            {
-              $group: {
-                _id: null,
-                totalSelections: { $sum: 1 },
-                predictionReadySelections: { $sum: { $cond: ['$predictionReady', 1, 0] } },
-                providerSelections: { $sum: { $cond: [{ $eq: ['$priceType', 'PROVIDER'] }, 1, 0] } },
-                estimatedSelections: { $sum: { $cond: [{ $eq: ['$priceType', 'ESTIMATED'] }, 1, 0] } },
-                grivitSelections: {
-                  $sum: {
-                    $cond: [
-                      { $and: [{ $eq: ['$bookmaker', 'Grivit'] }, { $eq: ['$pricingSource', 'GRIVIT_MODEL'] }] },
-                      1,
-                      0,
-                    ],
-                  },
-                },
-                externallyValidatedSelections: {
-                  $sum: { $cond: [{ $eq: ['$externalValidationStatus', 'VALIDATED'] }, 1, 0] },
-                },
-              },
-            },
-          ],
-          marketInventory: [
-            {
-              $group: {
-                _id: '$marketId',
-                selections: { $sum: 1 },
-                predictionReady: { $sum: { $cond: ['$predictionReady', 1, 0] } },
-              },
-            },
-            { $sort: { selections: -1 } },
-          ],
-          latest: [
-            { $sort: { updatedAt: -1 } },
-            { $limit: 1 },
-            { $project: { _id: 0, updatedAt: 1 } },
-          ],
-        },
-      },
-    ]).exec() as Array<{
+      ])
+      .exec()) as Array<{
       totals?: Array<Record<string, number>>;
       marketInventory?: Array<Record<string, unknown>>;
       latest?: Array<{ updatedAt?: Date }>;
@@ -1662,9 +2011,13 @@ export class OddsService {
       if (point === null || point === undefined) return null;
       const result = /draw|tie|level/.test(label)
         ? 'DRAW'
-        : label === '1' || /^home\b/.test(label) || (homeName && label.includes(homeName))
+        : label === '1' ||
+            /^home\b/.test(label) ||
+            (homeName && label.includes(homeName))
           ? 'HOME_WIN'
-          : label === '2' || /^away\b/.test(label) || (awayName && label.includes(awayName))
+          : label === '2' ||
+              /^away\b/.test(label) ||
+              (awayName && label.includes(awayName))
             ? 'AWAY_WIN'
             : null;
       if (!result) return null;
@@ -1723,7 +2076,9 @@ export class OddsService {
         : null;
     }
     if (marketId === 'TOTAL_GOALS_RANGE') {
-      const range = rawLabel.match(/(\d+)\s*(?:-|to)\s*(\d+)/i) ?? label.match(/(\d+)\s+(\d+)/);
+      const range =
+        rawLabel.match(/(\d+)\s*(?:-|to)\s*(\d+)/i) ??
+        label.match(/(\d+)\s+(\d+)/);
       const key =
         /6\s*(?:\+|plus|or more)/i.test(rawLabel) ||
         /6 plus|6 or more/.test(label)
@@ -1749,7 +2104,9 @@ export class OddsService {
           : /any other away|other away win/.test(label)
             ? 'ANY_OTHER_AWAY'
             : null;
-      const score = rawLabel.match(/(\d+)\s*(?:-|:|to)\s*(\d+)/i) ?? label.match(/(\d+)\s+(\d+)/);
+      const score =
+        rawLabel.match(/(\d+)\s*(?:-|:|to)\s*(\d+)/i) ??
+        label.match(/(\d+)\s+(\d+)/);
       const selectionKey =
         other ?? (score ? `SCORE_${score[1]}_${score[2]}` : null);
       const definition = FOOTBALL_MARKET_CATALOG.find(
@@ -1958,9 +2315,13 @@ export class OddsService {
     }
     if (marketId === 'DRAW_NO_BET') {
       const key =
-        label === 'home' || /^home\b/.test(label) || (homeName && label.includes(homeName))
+        label === 'home' ||
+        /^home\b/.test(label) ||
+        (homeName && label.includes(homeName))
           ? 'HOME_DNB'
-          : label === 'away' || /^away\b/.test(label) || (awayName && label.includes(awayName))
+          : label === 'away' ||
+              /^away\b/.test(label) ||
+              (awayName && label.includes(awayName))
             ? 'AWAY_DNB'
             : null;
       return key ? { selectionKey: key, decimalOdds: price } : null;
@@ -2060,9 +2421,14 @@ export class OddsService {
         // be present from the same bookmaker before that bookmaker contributes.
         if (!expectedKeys.every((key) => quoteBySelection.has(key))) continue;
         const bookmakerLatestTimestamp = Math.max(
-          ...expectedKeys.map((key) => quoteBySelection.get(key)!.providerUpdatedAt.getTime()),
+          ...expectedKeys.map((key) =>
+            quoteBySelection.get(key)!.providerUpdatedAt.getTime(),
+          ),
         );
-        latestValidationTimestamp = Math.max(latestValidationTimestamp, bookmakerLatestTimestamp);
+        latestValidationTimestamp = Math.max(
+          latestValidationTimestamp,
+          bookmakerLatestTimestamp,
+        );
         const implied = expectedKeys.map(
           (key) => 1 / quoteBySelection.get(key)!.decimalOdds,
         );
@@ -2122,7 +2488,11 @@ export class OddsService {
 
   /** Only the active model version is visible to Prediction, Bet Lab and monitors. */
   private activeModelFilter(): Record<string, unknown> {
-    return { ...this.activeExpiryFilter(), calculationVersion: ODDS_CONFIG.modelVersion, checkpointId: { $exists: true } };
+    return {
+      ...this.activeExpiryFilter(),
+      calculationVersion: ODDS_CONFIG.modelVersion,
+      checkpointId: { $exists: true },
+    };
   }
 
   private activeExpiryFilter(): Record<string, unknown> {
@@ -2138,32 +2508,60 @@ export class OddsService {
     rows: PlainRecord[],
   ): Promise<OddsQuoteSnapshot[]> {
     if (!rows.length) return [];
-    const eventIds = unique(rows.map((row) => clean(row.eventId)).filter(Boolean));
+    const eventIds = unique(
+      rows.map((row) => clean(row.eventId)).filter(Boolean),
+    );
     if (!this.checkpointModel) {
-      const currentRevisions = await this.sportsRevisions.getCurrentRevisions('FIXTURE', eventIds);
-      return rows.map((row) => this.attachFreshness(row, currentRevisions.get(clean(row.eventId))));
+      const currentRevisions = await this.sportsRevisions.getCurrentRevisions(
+        'FIXTURE',
+        eventIds,
+      );
+      return rows.map((row) =>
+        this.attachFreshness(row, currentRevisions.get(clean(row.eventId))),
+      );
     }
-    const completed = await this.checkpointModel.find({
-      eventId: { $in: eventIds }, status: 'COMPLETE',
-    }).select({ eventId: 1, checkpointId: 1, checkpointAt: 1, expectedKickoffAt: 1 })
-      .lean().exec() as PlainRecord[];
-    const checkpointByEvent = new Map(completed.map((item) => [String(item.eventId), item]));
+    const completed = (await this.checkpointModel
+      .find({
+        eventId: { $in: eventIds },
+        status: 'COMPLETE',
+      })
+      .select({
+        eventId: 1,
+        checkpointId: 1,
+        checkpointAt: 1,
+        expectedKickoffAt: 1,
+      })
+      .lean()
+      .exec()) as PlainRecord[];
+    const checkpointByEvent = new Map(
+      completed.map((item) => [String(item.eventId), item]),
+    );
     return rows
       .filter((row) => {
         const checkpoint = checkpointByEvent.get(String(row.eventId));
-        return Boolean(checkpoint && String(checkpoint.checkpointId) === String(row.checkpointId));
+        return Boolean(
+          checkpoint &&
+          String(checkpoint.checkpointId) === String(row.checkpointId),
+        );
       })
-      .map((row) => this.attachFreshness(row, checkpointByEvent.get(String(row.eventId))));
+      .map((row) =>
+        this.attachFreshness(row, checkpointByEvent.get(String(row.eventId))),
+      );
   }
 
   private attachFreshness(
     row: PlainRecord,
     checkpoint?: PlainRecord | number,
   ): OddsQuoteSnapshot {
-    const capturedAt = toValidDate(row.sourceDataUpdatedAt) ?? toValidDate(row.updatedAt);
-    const checkpointIsCommitted = typeof checkpoint === 'number'
-      ? Number(row.fixtureSourceRevision) === checkpoint
-      : Boolean(checkpoint && String(checkpoint.checkpointId) === String(row.checkpointId));
+    const capturedAt =
+      toValidDate(row.sourceDataUpdatedAt) ?? toValidDate(row.updatedAt);
+    const checkpointIsCommitted =
+      typeof checkpoint === 'number'
+        ? Number(row.fixtureSourceRevision) === checkpoint
+        : Boolean(
+            checkpoint &&
+            String(checkpoint.checkpointId) === String(row.checkpointId),
+          );
     const isFresh =
       checkpointIsCommitted &&
       String(row.pricingStatus ?? 'CURRENT').toUpperCase() !== 'STALE' &&
@@ -2171,11 +2569,20 @@ export class OddsService {
       row.bookmaker === 'Grivit' &&
       row.pricingSource === 'GRIVIT_MODEL' &&
       row.calculationVersion === ODDS_CONFIG.modelVersion &&
-      typeof row.sourceDataHash === 'string' && row.sourceDataHash.length > 0;
+      typeof row.sourceDataHash === 'string' &&
+      row.sourceDataHash.length > 0;
     return {
       ...row,
-      checkpointAt: toValidDate(typeof checkpoint === 'object' ? checkpoint?.checkpointAt : undefined) ?? toValidDate(row.checkpointAt),
-      expectedKickoffAt: toValidDate(typeof checkpoint === 'object' ? checkpoint?.expectedKickoffAt : undefined) ?? toValidDate(row.expectedKickoffAt),
+      checkpointAt:
+        toValidDate(
+          typeof checkpoint === 'object' ? checkpoint?.checkpointAt : undefined,
+        ) ?? toValidDate(row.checkpointAt),
+      expectedKickoffAt:
+        toValidDate(
+          typeof checkpoint === 'object'
+            ? checkpoint?.expectedKickoffAt
+            : undefined,
+        ) ?? toValidDate(row.expectedKickoffAt),
       snapshotFrozen: checkpointIsCommitted,
       oddsCapturedAt: capturedAt,
       oddsFreshUntil: null,
@@ -2290,7 +2697,4 @@ export class OddsService {
       )
       .digest('hex');
   }
-
-
 }
-
