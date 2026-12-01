@@ -14,6 +14,7 @@ import { User } from '../users/schemas/user.schema';
 import { UsersService } from '../users/users.service';
 import { SystemMonitorService } from '../system-monitor/system-monitor.service';
 import { NotificationEventsService } from '../notifications/in-app/notification-events.service';
+import { resolveSubscriptionDurationDays } from './utils/subscription-duration.util';
 
 const PAID_SUBSCRIPTION_DURATION_DAYS = 30;
 
@@ -265,7 +266,13 @@ export class SubscriptionsService {
     sourceReference?: string;
   }) {
     const now = new Date();
-    const durationDays = PAID_SUBSCRIPTION_DURATION_DAYS;
+    // Paid purchases retain the fixed 30-day term. Promo subscription rewards
+    // are a separate cross-module contract and must honour their configured
+    // reward duration (1–365 days) instead of silently becoming 30 days.
+    const durationDays = resolveSubscriptionDurationDays({
+      sourceReference: data.sourceReference,
+      requestedDurationDays: data.durationDays,
+    });
 
     if (data.sourceReference) {
       const existingGrant = await this.subscriptionModel
@@ -954,6 +961,7 @@ export class SubscriptionsService {
   }
 
 }
+
 
 
 

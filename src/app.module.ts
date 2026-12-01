@@ -61,11 +61,11 @@ import { RateLimitingModule } from './common/rate-limiting/rate-limiting.module'
 
           // Bound per-process MongoDB connections to protect the application
           // and database from excessive concurrent sockets.
-          maxPoolSize: 20,
-          minPoolSize: 0,
-          maxConnecting: 2,
-          maxIdleTimeMS: 30_000,
-          waitQueueTimeoutMS: 5_000,
+          maxPoolSize: 50,
+          minPoolSize: 5,
+          maxConnecting: 5,
+          maxIdleTimeMS: 60_000,
+          waitQueueTimeoutMS: 10_000,
 
           // Fail fast when the database cannot be reached or selected.
           serverSelectionTimeoutMS: 10_000,
